@@ -1,10 +1,54 @@
 import AppKit
 
-class CanvasView: NSView {
+final class CanvasTextView: NSTextView {
+    weak var canvasView: CanvasView?
+
+    static func make() -> CanvasTextView {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(containerSize: CGSize(width: 200, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = true
+        container.heightTracksTextView = false
+        layout.addTextContainer(container)
+        let view = CanvasTextView(frame: .zero, textContainer: container)
+        view.drawsBackground = false
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.usesFontPanel = false
+        view.usesRuler = false
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.textContainerInset = .zero
+        view.isHidden = true
+        return view
+    }
+
+    override func copy(_ sender: Any?) {
+        if selectedRange().length == 0 {
+            canvasView?.controller?.copy(sender)
+        } else {
+            super.copy(sender)
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if canvasView?.controller?.handleShortcut(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+class CanvasView: NSView, NSTextViewDelegate {
     let model: BoardModel
     weak var controller: BoardWindow?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    let textEditor = CanvasTextView.make()
+    private(set) var isEditingText = false
     var pointer = CGPoint.zero
     var crosshair = false
     var trackingCrosshair = true
@@ -23,10 +67,11 @@ class CanvasView: NSView {
     private var panOrigin=CGPoint.zero
     private(set) var resizePreview: CGSize?
     var pixelEditing: Bool { zoom >= 8 }
-    var showObjectOutline: Bool { drag != .draw }
+    var showObjectOutline: Bool { drag != .draw || model.pending?.tool == .text }
 
     init(model: BoardModel) {
         self.model=model; super.init(frame:CGRect(origin:.zero,size:CGSize(width:model.state.size.width+20,height:model.state.size.height+20)))
+        textEditor.canvasView=self; textEditor.delegate=self; addSubview(textEditor)
         registerForDraggedTypes([.fileURL,.tiff,.png])
         setAccessibilityElement(true); setAccessibilityLabel("画布"); setAccessibilityRole(.image)
     }
@@ -57,13 +102,103 @@ class CanvasView: NSView {
             for x in Int(floor(rect.minX/checker))...Int(ceil(rect.maxX/checker)) where (x+y)%2 == 0 { c.fill(CGRect(x:CGFloat(x)*checker,y:CGFloat(y)*checker,width:checker,height:checker)) }
         }
         do {
-            try model.state.draw(on:c,region:rect,pending:model.pending)
+            try model.state.draw(on:c,region:rect,pending:isEditingText ? nil : model.pending)
+            if !isEditingText, drag != .draw, let pending=model.pending, pending.tool == .text, pending.text.isEmpty {
+                let gc=NSGraphicsContext(cgContext:c,flipped:true)
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current=gc
+                let hintFont=NSFont(name:pending.fontName,size:min(pending.fontSize,16)) ?? .systemFont(ofSize:min(pending.fontSize,16))
+                ("双击输入文字" as NSString).draw(in:pending.frame.insetBy(dx:4,dy:4),withAttributes:[.font:hintFont,.foregroundColor:NSColor.secondaryLabelColor.withAlphaComponent(0.65)])
+                NSGraphicsContext.restoreGraphicsState()
+            }
             dirtyError=nil
         } catch {
             let message=error.localizedDescription
             if dirtyError != message { dirtyError=message; DispatchQueue.main.async { [weak self] in self?.controller?.show(error) } }
         }
         c.restoreGState(); drawEdge(on:c)
+    }
+    func beginTextEditing() {
+        guard var object=model.pending, object.tool == .text else { return }
+        object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+        model.pending=object
+        isEditingText=true
+        textEditor.string=object.text
+        syncTextEditorStyle()
+        textEditor.isHidden=false
+        window?.makeFirstResponder(textEditor)
+        textEditor.setSelectedRange(NSRange(location:(object.text as NSString).length,length:0))
+        setNeedsDisplay(object.bounds)
+        controller?.crosshairOverlay.updateGuides()
+    }
+    func syncTextEditorStyle() {
+        guard isEditingText, let object=model.pending, object.tool == .text else { return }
+        let font=NSFont(name:object.fontName,size:object.fontSize) ?? .systemFont(ofSize:object.fontSize)
+        textEditor.font=font
+        textEditor.textColor=object.color.ns
+        textEditor.typingAttributes=[.font:font,.foregroundColor:object.color.ns]
+        textEditor.insertionPointColor=object.color.a > 0.2 ? object.color.ns : .controlAccentColor
+        textEditor.frame=object.frame
+        textEditor.textContainer?.containerSize=CGSize(width:max(1,object.frame.width),height:.greatestFiniteMagnitude)
+    }
+    func syncPendingTextFromEditor() {
+        guard isEditingText, var object=model.pending, object.tool == .text else { return }
+        object.text=textEditor.string
+        object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+        model.pending=object
+    }
+    func endTextEditing() {
+        guard isEditingText else { return }
+        let oldBounds=model.pending?.bounds
+        syncPendingTextFromEditor()
+        isEditingText=false
+        textEditor.isHidden=true
+        if let bounds=oldBounds ?? model.pending?.bounds { setNeedsDisplay(bounds.union(model.pending?.bounds ?? bounds)) }
+        else { needsDisplay=true }
+        controller?.crosshairOverlay.updateGuides()
+    }
+    func dismissTextEditor() {
+        guard isEditingText else { return }
+        isEditingText=false
+        textEditor.isHidden=true
+        if window?.firstResponder === textEditor { window?.makeFirstResponder(self) }
+        needsDisplay=true
+        controller?.crosshairOverlay.updateGuides()
+    }
+    func confirmTextEditingAndBake() {
+        endTextEditing()
+        do { try model.bake() } catch { controller?.show(error) }
+        window?.makeFirstResponder(self)
+    }
+    func textDidChange(_ notification: Notification) {
+        guard isEditingText, var object=model.pending, object.tool == .text else { return }
+        let old=object.bounds
+        object.text=textEditor.string
+        object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+        model.pending=object
+        textEditor.frame=object.frame
+        textEditor.textContainer?.containerSize=CGSize(width:max(1,object.frame.width),height:.greatestFiniteMagnitude)
+        model.notify(old.union(object.bounds))
+    }
+    func textDidEndEditing(_ notification: Notification) {
+        if isEditingText { endTextEditing() }
+    }
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) {
+            if NSApp.currentEvent?.modifierFlags.intersection([.shift,.option]).isEmpty == false {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            }
+            confirmTextEditingAndBake()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            isEditingText=false
+            textEditor.isHidden=true
+            model.cancel()
+            window?.makeFirstResponder(self)
+            return true
+        }
+        return false
     }
     private func drawEdge(on c: CGContext) {
         c.setStrokeColor(NSColor.separatorColor.cgColor); c.setLineWidth(1/zoom); c.stroke(model.state.rect)
@@ -96,6 +231,8 @@ class CanvasView: NSView {
     }
     override func mouseDown(with event: NSEvent) {
         guard controller?.busy != true else { return }
+        let wasEditingText=isEditingText
+        if wasEditingText { endTextEditing() }
         window?.makeFirstResponder(self)
         start=position(event); previous=start; pointer=start
         controller?.crosshairOverlay.update()
@@ -106,10 +243,18 @@ class CanvasView: NSView {
         }
         guard model.state.rect.contains(hit), let controller else { return }
         let editingPixels=pixelEditing && (controller.tool == .brush || controller.tool == .eraser)
-        if let object=model.pending, !editingPixels, !object.startsNextStroke(using:controller.tool) {
+        if let object=model.pending, !editingPixels {
             let handle=CGRect(x:object.frame.maxX-8/zoom,y:object.frame.maxY-8/zoom,width:16/zoom,height:16/zoom)
             if handle.contains(hit) { drag = .resizeObject; start=hit; originalFrame=object.frame; return }
-            if object.bounds.contains(hit) { drag = .move; start=hit; originalFrame=object.frame; return }
+            if !wasEditingText {
+                if object.tool == .text, event.clickCount >= 2, object.bounds.contains(hit) {
+                    drag = .none; beginTextEditing(); return
+                }
+                if object.bounds.contains(hit) { drag = .move; start=hit; originalFrame=object.frame; return }
+            }
+            do { try model.bake(); model.selection=nil } catch { controller.show(error) }
+            drag = .none
+            return
         }
         do {
             try model.bake(); model.selection=nil
@@ -123,11 +268,9 @@ class CanvasView: NSView {
             case .select: drag = .select; model.selection=CGRect(origin:start,size:.zero); controller.crosshairOverlay.updateGuides()
             case .text:
                 _=try model.editable()
-                let text=controller.textValue.isEmpty ? "文字" : controller.textValue
-                let font=NSFont(name:controller.fontName,size:controller.fontSize) ?? .systemFont(ofSize:controller.fontSize)
-                let size=(text as NSString).size(withAttributes:[.font:font])
-                drag = .none
-                model.startObject(EditableObject(tool:.text,frame:CGRect(origin:start,size:CGSize(width:max(40,size.width+8),height:max(controller.fontSize*1.5,size.height+8))),color:controller.color,lineWidth:controller.lineWidth,text:text,fontName:controller.fontName,fontSize:controller.fontSize,layerID:model.state.activeID))
+                let size=EditableObject.defaultTextSize(fontName:controller.fontName,fontSize:controller.fontSize)
+                drag = .draw
+                model.startObject(EditableObject(tool:.text,points:[start],frame:CGRect(origin:start,size:size),color:controller.color,lineWidth:controller.lineWidth,text:"",fontName:controller.fontName,fontSize:controller.fontSize,layerID:model.state.activeID))
             default:
                 _=try model.editable()
                 drag = .draw
@@ -150,6 +293,13 @@ class CanvasView: NSView {
                     // Only the newest segment is invalidated while a stroke grows.
                     let segment=Geometry.bounds([previous,p]).insetBy(dx:-object.lineWidth*2,dy:-object.lineWidth*2)
                     model.pending=object; model.notify(segment)
+                } else if object.tool == .text {
+                    guard hypot(p.x-start.x,p.y-start.y) >= 4 else { return }
+                    let minHeight=EditableObject.defaultTextSize(fontName:object.fontName,fontSize:object.fontSize).height
+                    object.customWidth=true
+                    object.points=[start,p]
+                    object.frame=CGRect(x:min(start.x,p.x),y:min(start.y,p.y),width:max(40,abs(p.x-start.x)),height:max(minHeight,abs(p.y-start.y)))
+                    model.pending=object; model.notify(old.union(object.bounds))
                 } else {
                     object.points=[start,p]; object.frame=Geometry.bounds([start,p]); model.pending=object; model.notify(old.union(object.bounds))
                 }

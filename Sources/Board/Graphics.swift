@@ -74,6 +74,17 @@ enum Tool: String, CaseIterable {
     }
 }
 
+struct CopiedTextBox: Codable, Equatable {
+    var text: String
+    var fontName: String
+    var fontSize: CGFloat
+    var color: RGBA
+    var frame: CGRect
+    var lineWidth: CGFloat
+    var cutouts: [CGRect] = []
+    var customWidth = false
+}
+
 struct EditableObject {
     var tool: Tool
     var points: [CGPoint] = []
@@ -87,10 +98,15 @@ struct EditableObject {
     var image: CGImage?
     var layerID: UUID
     var cutouts: [CGRect] = []
+    var customWidth = false
 
-    func startsNextStroke(using tool: Tool) -> Bool {
-        (tool == .brush || tool == .eraser) && (self.tool == .brush || self.tool == .eraser)
+    static func defaultTextSize(fontName: String, fontSize: CGFloat) -> CGSize {
+        let font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
+        return CGSize(width: max(120, ceil(fontSize * 4)), height: max(32, lineHeight + 8))
     }
+
+    func startsNextStroke(using tool: Tool) -> Bool { false }
 
     var bounds: CGRect { frame.insetBy(dx: -max(lineWidth, 2) * 3, dy: -max(lineWidth, 2) * 3) }
     mutating func move(by d: CGPoint) {
@@ -103,7 +119,41 @@ struct EditableObject {
             points = points.map { CGPoint(x: rect.minX + ($0.x - old.minX) * rect.width / old.width, y: rect.minY + ($0.y - old.minY) * rect.height / old.height) }
             cutouts=cutouts.map { CGRect(x:rect.minX+($0.minX-old.minX)*rect.width/old.width,y:rect.minY+($0.minY-old.minY)*rect.height/old.height,width:$0.width*rect.width/old.width,height:$0.height*rect.height/old.height) }
         }
+        if tool == .text { customWidth = true }
         frame = rect
+    }
+    mutating func fitText(maxWidth: CGFloat) {
+        guard tool == .text else { return }
+        let font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
+        let minHeight = max(32, lineHeight + 8)
+        let minWidth = max(120, ceil(fontSize * 4))
+        let availableWidth = max(60, maxWidth)
+        if text.isEmpty {
+            if !customWidth { frame.size.width = min(availableWidth, max(frame.width, minWidth)) }
+            frame.size.height = max(frame.height, minHeight)
+            return
+        }
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        if !customWidth {
+            let measured = (text as NSString).boundingRect(with: CGSize(width: availableWidth, height: .greatestFiniteMagnitude), options: options, attributes: attributes)
+            frame.size.width = min(availableWidth, max(minWidth, ceil(measured.width + fontSize * 0.4 + 10)))
+        }
+        let wrapped = (text as NSString).boundingRect(with: CGSize(width: max(1, frame.width), height: .greatestFiniteMagnitude), options: options, attributes: attributes)
+        let trailingNewline = text.hasSuffix("\n") ? lineHeight : 0
+        let requiredHeight = ceil(wrapped.height + trailingNewline + 8)
+        frame.size.height = customWidth ? max(frame.height, max(minHeight, requiredHeight)) : max(minHeight, requiredHeight)
+    }
+    func renderedImage() throws -> CGImage {
+        let source = tool == .text ? frame : bounds
+        let x0 = floor(source.minX), y0 = floor(source.minY)
+        let w = max(1, Int(ceil(source.maxX) - x0)), h = max(1, Int(ceil(source.maxY) - y0))
+        let c = try bitmapContext(w, h)
+        c.translateBy(x: -x0, y: -y0)
+        draw(on: c)
+        guard let rendered = c.makeImage() else { throw BoardError.invalid("无法生成对象图像。") }
+        return rendered
     }
     func draw(on c: CGContext) {
         c.saveGState(); defer { c.restoreGState() }

@@ -130,7 +130,7 @@ final class BoardTests: XCTestCase {
     }
     func testNextBrushStrokeDoesNotAccidentallyMovePreviousStroke() {
         let m=BoardModel(); var stroke=object(m,rect:CGRect(x:0,y:0,width:100,height:100)); stroke.tool = .brush
-        XCTAssertTrue(stroke.startsNextStroke(using:.brush)); XCTAssertFalse(stroke.startsNextStroke(using:.select))
+        XCTAssertFalse(stroke.startsNextStroke(using:.brush)); XCTAssertFalse(stroke.startsNextStroke(using:.select))
         stroke.points=(0...50).map { CGPoint(x:$0*2,y:$0) }
         let line=Geometry.recognize(stroke)
         XCTAssertEqual(line.tool,.line); XCTAssertFalse(line.startsNextStroke(using:.brush)); XCTAssertFalse(line.startsNextStroke(using:.select))

@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 extension NSPasteboard.PasteboardType {
     static let boardLayer=NSPasteboard.PasteboardType("com.vinasky.simpleboard.layer")
+    static let boardText=NSPasteboard.PasteboardType("com.vinasky.simpleboard.text")
 }
 
 final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuItemValidation {
@@ -31,7 +32,6 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     lazy var mergeLayerButton=button("合并↓",#selector(mergeLayer))
     let widthField=NSTextField(string:"4")
     let fontSizeField=NSTextField(string:"28")
-    let textField=NSTextField(string:"文字")
     let snapField=NSTextField(string:"10")
     let objectWidth=NSTextField(string:""), objectHeight=NSTextField(string:"")
     var fontName="Helvetica"
@@ -42,15 +42,27 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     private var refreshing=false
     private var thumbnailCache: [UUID:(UUID,CGSize,NSImage)]=[:]
     private var layerRefreshPending=false
+    private var storedTextBox: CopiedTextBox?
     private var storedPasteOrigin: CGPoint?
+    private var storedPasteWasCut=false
     private var storedPasteChange = -1
+    var pasteboard: NSPasteboard = .general
+    var confirmDiscardPrompt: ((@escaping () -> Void) -> Bool)?
+    var hasUnsavedChanges: Bool {
+        if model.dirty { return true }
+        guard let pending=model.pending else { return false }
+        if pending.tool == .text && pending.image == nil {
+            let currentText=canvas.isEditingText ? canvas.textEditor.string : pending.text
+            return !currentText.isEmpty
+        }
+        return true
+    }
     private var rulerHeight: NSLayoutConstraint?
     private var rulerWidth: NSLayoutConstraint?
     var tool: Tool { Tool.allCases[max(0,toolControl.selectedSegment)] }
     var color: RGBA { RGBA(foreground.color) }
     var lineWidth: CGFloat { CGFloat(max(0.25,min(1000,widthField.doubleValue))) }
     var fontSize: CGFloat { CGFloat(max(1,min(2000,fontSizeField.doubleValue))) }
-    var textValue: String { textField.stringValue }
     var geometryMode: Bool { geometry.state == .on }
     var filled: Bool { fill.state == .on }
     var snapStep: Int { max(1,Int(snapField.currentEditor()?.string ?? snapField.stringValue) ?? 1) }
@@ -60,6 +72,8 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         let window=NSWindow(contentRect:CGRect(x:0,y:0,width:1320,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window); window.delegate=self; window.minSize=CGSize(width:1180,height:640); window.title="顺手画板"; window.acceptsMouseMovedEvents=true; window.center()
         canvas.controller=self
+        model.syncPending={ [weak self] in self?.canvas.syncPendingTextFromEditor() }
+        model.willBake={ [weak self] in self?.canvas.endTextEditing() }
         buildUI(); model.changed={ [weak self] region in self?.refresh(region) }; refresh(nil)
         window.makeFirstResponder(canvas)
     }
@@ -93,13 +107,12 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         foreground.color=RGBA.black.ns; foreground.supportsAlpha=true; foreground.target=self; foreground.action=#selector(settingsChanged)
         foreground.setAccessibilityLabel("前景颜色"); foreground.toolTip="绘制颜色；颜色面板支持系统取色"
         fill.target=self; fill.action=#selector(settingsChanged)
-        for field in [widthField,fontSizeField,textField,snapField,objectWidth,objectHeight] { field.target=self; field.action=#selector(settingsChanged); field.delegate=self }
+        for field in [widthField,fontSizeField,snapField,objectWidth,objectHeight] { field.target=self; field.action=#selector(settingsChanged); field.delegate=self }
         widthField.toolTip="笔宽（图像像素）"; fontSizeField.toolTip="字号"; snapField.toolTip="按住 Shift 吸附到大刻度，间距以图像像素为单位"
         widthField.setAccessibilityLabel("画笔宽度"); fontSizeField.setAccessibilityLabel("文字字号"); snapField.setAccessibilityLabel("吸附像素间距")
         objectWidth.setAccessibilityLabel("当前对象宽度"); objectHeight.setAccessibilityLabel("当前对象高度")
-        textField.placeholderString="添加文字内容"; textField.setAccessibilityLabel("文字内容")
         historyRow.orientation = .horizontal; historyRow.spacing=4; refreshColorHistory()
-        let settings=row([NSTextField(labelWithString:"笔宽"),fixed(widthField,width:44),fill,NSTextField(labelWithString:"文字"),fixed(textField,width:160),button("字体",#selector(chooseFont)),fixed(fontSizeField,width:44),NSTextField(labelWithString:"⇧吸附"),fixed(snapField,width:44),NSTextField(labelWithString:"px"),button("取色",#selector(sampleColor),symbol:"eyedropper"),NSTextField(labelWithString:"颜色"),fixed(foreground,width:42),historyRow])
+        let settings=row([NSTextField(labelWithString:"笔宽"),fixed(widthField,width:44),fill,button("字体",#selector(chooseFont)),fixed(fontSizeField,width:44),NSTextField(labelWithString:"⇧吸附"),fixed(snapField,width:44),NSTextField(labelWithString:"px"),button("取色",#selector(sampleColor),symbol:"eyedropper"),NSTextField(labelWithString:"颜色"),fixed(foreground,width:42),historyRow])
         settings.edgeInsets=NSEdgeInsets(top:0,left:12,bottom:0,right:12); root.addArrangedSubview(settings)
 
         crosshairButton.target=self; crosshairButton.action=#selector(toggleCrosshair)
@@ -224,6 +237,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         return receiveDrop(info.draggingPasteboard,layerID:layerAt(row).id,point:.zero)
     }
     func refresh(_ region: CGRect?) {
+        if canvas.isEditingText, model.pending?.tool != .text { canvas.dismissTextEditor() }
         canvas.syncSize()
         if let region { canvas.setNeedsDisplay(region.insetBy(dx:-10/canvas.zoom,dy:-10/canvas.zoom)) }
         else {
@@ -231,7 +245,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         }
         if let object=model.pending { objectWidth.stringValue="\(Int(object.frame.width))"; objectHeight.stringValue="\(Int(object.frame.height))" }
         else { objectWidth.stringValue=""; objectHeight.stringValue="" }
-        window?.isDocumentEdited=model.dirty || model.pending != nil
+        window?.isDocumentEdited=hasUnsavedChanges
         window?.title="\(projectURL?.deletingPathExtension().lastPathComponent ?? "未命名") — 顺手画板"
         if region == nil { rulersChanged() }
         else { crosshairOverlay.updateGuides(); updateStatus(); scheduleLayerRefresh() }
@@ -272,6 +286,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     @objc func settingsChanged(_ sender: Any?) {
         if (sender as? NSTextField) === snapField { canvas.snapSpacingChanged(); rulersChanged(); return }
         if let well=sender as? NSColorWell { rememberColor(RGBA(well.color)) }
+        canvas.syncPendingTextFromEditor()
         guard var object=model.pending else { return }
         let old=object.bounds
         if (sender as? NSTextField) === objectWidth || (sender as? NSTextField) === objectHeight {
@@ -280,11 +295,27 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
                 show(BoardError.invalid("对象宽高必须是有效的正像素数。")); refresh(old); return
             }
             object.resize(to:CGRect(origin:object.frame.origin,size:CGSize(width:w,height:h)))
+        } else if (sender as? NSColorWell) === foreground {
+            object.color=color
+        } else if (sender as? NSTextField) === widthField {
+            object.lineWidth=lineWidth
+        } else if (sender as? NSButton) === fill {
+            object.filled=filled
+        } else if (sender as? NSTextField) === fontSizeField || sender is NSFontManager {
+            if object.tool == .text {
+                object.fontName=fontName; object.fontSize=fontSize
+                object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+            }
         } else {
             object.color=color; object.lineWidth=lineWidth; object.filled=filled
-            if object.tool == .text { object.text=textValue; object.fontName=fontName; object.fontSize=fontSize }
+            if object.tool == .text {
+                object.fontName=fontName; object.fontSize=fontSize
+                object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+            }
         }
-        model.pending=object; model.notify(old.union(object.bounds))
+        model.pending=object
+        if canvas.isEditingText { canvas.syncTextEditorStyle() }
+        model.notify(old.union(object.bounds))
     }
     func rememberCurrentColor() { rememberColor(color) }
     private func rememberColor(_ color: RGBA) { if colorHistory.record(color) { refreshColorHistory() } }
@@ -304,9 +335,13 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     @objc func chooseFont() { NSFontManager.shared.target=self; NSFontManager.shared.setSelectedFont(NSFont(name:fontName,size:fontSize) ?? .systemFont(ofSize:fontSize),isMultiple:false); NSFontManager.shared.orderFrontFontPanel(self) }
     @objc func changeFont(_ sender: NSFontManager) { let f=sender.convert(NSFont(name:fontName,size:fontSize) ?? .systemFont(ofSize:fontSize)); fontName=f.fontName; fontSizeField.doubleValue=f.pointSize; settingsChanged(sender) }
     @objc func confirmObject() { perform { try model.bake() }; window?.makeFirstResponder(canvas) }
-    @objc func cancelObject() { model.cancel(); window?.makeFirstResponder(canvas) }
-    @objc func undo(_ sender: Any?) { if !busy { if let text=window?.firstResponder as? NSTextView, text.isFieldEditor { text.undoManager?.undo() } else { model.undo() } } }
-    @objc func redo(_ sender: Any?) { if !busy { if let text=window?.firstResponder as? NSTextView, text.isFieldEditor { text.undoManager?.redo() } else { model.redo() } } }
+    @objc func cancelObject() { canvas.dismissTextEditor(); model.cancel(); window?.makeFirstResponder(canvas) }
+    private var activeTextEditor: NSTextView? {
+        guard let text=window?.firstResponder as? NSTextView, text.isFieldEditor || text === canvas.textEditor else { return nil }
+        return text
+    }
+    @objc func undo(_ sender: Any?) { if !busy { if let text=activeTextEditor { text.undoManager?.undo() } else { canvas.endTextEditing(); model.undo() } } }
+    @objc func redo(_ sender: Any?) { if !busy { if let text=activeTextEditor { text.undoManager?.redo() } else { canvas.endTextEditing(); model.redo() } } }
     func handleShortcut(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command), !event.modifierFlags.contains(.option), !event.modifierFlags.contains(.control) else { return false }
         if event.keyCode == 6 || event.charactersIgnoringModifiers?.lowercased() == "z" {
@@ -361,22 +396,81 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     @objc func cutCurrent(_ sender: Any?) { copyOrCut(cut:true,currentOnly:true) }
     private func copyOrCut(cut: Bool,currentOnly: Bool) {
         perform {
+            canvas.syncPendingTextFromEditor()
+            let pasteboard=self.pasteboard
+            if model.selection == nil, let object=model.pending, object.tool == .text {
+                let box=CopiedTextBox(text:object.text,fontName:object.fontName,fontSize:object.fontSize,color:object.color,frame:object.frame,lineWidth:object.lineWidth,cutouts:object.cutouts,customWidth:object.customWidth)
+                let boxData=try JSONEncoder().encode(box)
+                let pngData=object.text.isEmpty ? nil : try imageData(object.renderedImage())
+                if cut { _=try model.cut(currentOnly:currentOnly) }
+                pasteboard.clearContents()
+                pasteboard.setData(boxData,forType:.boardText)
+                if let pngData { pasteboard.setData(pngData,forType:.png) }
+                if !box.text.isEmpty { pasteboard.setString(box.text,forType:.string) }
+                storedTextBox=box; storedPasteOrigin=box.frame.origin; storedPasteWasCut=cut; storedPasteChange=pasteboard.changeCount
+                return
+            }
             let origin=(model.selection ?? model.pending?.bounds ?? model.state.rect).origin
             let image=try model.copyImage(currentOnly:currentOnly)
-            let data=try imageData(image), pasteboard=NSPasteboard.general
+            let data=try imageData(image)
             if cut { _=try model.cut(currentOnly:currentOnly) }
             pasteboard.clearContents(); pasteboard.setData(data,forType:.png)
-            storedPasteOrigin=origin; storedPasteChange=pasteboard.changeCount
+            storedTextBox=nil; storedPasteOrigin=origin; storedPasteWasCut=cut; storedPasteChange=pasteboard.changeCount
         }
     }
     @objc func paste(_ sender: Any?) {
         perform {
-            guard let image=NSImage(pasteboard:.general), let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { throw BoardError.invalid("剪贴板中没有可粘贴的图片。") }
-            let origin=model.selection?.origin ?? (storedPasteChange == NSPasteboard.general.changeCount ? storedPasteOrigin:nil) ?? (model.state.rect.contains(canvas.pointer) ? canvas.pointer:.zero)
-            try insert(cg,layerID:model.state.activeID,at:origin)
+            let pasteboard=self.pasteboard
+            let decodedBox=pasteboard.data(forType:.boardText).flatMap { try? JSONDecoder().decode(CopiedTextBox.self,from:$0) }
+                ?? (storedPasteChange == pasteboard.changeCount ? storedTextBox : nil)
+            if let box=decodedBox {
+                let origin: CGPoint
+                if let sel=model.selection?.origin {
+                    origin=sel
+                } else if storedPasteChange == pasteboard.changeCount, let saved=storedPasteOrigin {
+                    if storedPasteWasCut {
+                        storedPasteWasCut=false
+                        origin=saved
+                    } else {
+                        let next=CGPoint(
+                            x:min(max(0,saved.x+16),max(0,model.state.size.width-box.frame.width)),
+                            y:min(max(0,saved.y+16),max(0,model.state.size.height-box.frame.height))
+                        )
+                        storedPasteOrigin=next
+                        origin=next
+                    }
+                } else {
+                    origin=model.state.rect.contains(canvas.pointer) ? canvas.pointer : .zero
+                }
+                try insertTextBox(box,layerID:model.state.activeID,at:origin)
+                return
+            }
+            if let image=NSImage(pasteboard:pasteboard), let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil) {
+                let origin=model.selection?.origin ?? (storedPasteChange == pasteboard.changeCount ? storedPasteOrigin:nil) ?? (model.state.rect.contains(canvas.pointer) ? canvas.pointer:.zero)
+                try insert(cg,layerID:model.state.activeID,at:origin)
+                return
+            }
+            if let text=pasteboard.string(forType:.string), !text.isEmpty {
+                let origin=model.selection?.origin ?? (model.state.rect.contains(canvas.pointer) ? canvas.pointer : .zero)
+                var object=EditableObject(tool:.text,frame:CGRect(origin:origin,size:EditableObject.defaultTextSize(fontName:fontName,fontSize:fontSize)),color:color,lineWidth:lineWidth,text:text,fontName:fontName,fontSize:fontSize,layerID:model.state.activeID)
+                object.fitText(maxWidth:model.state.size.width-origin.x)
+                let box=CopiedTextBox(text:object.text,fontName:object.fontName,fontSize:object.fontSize,color:object.color,frame:object.frame,lineWidth:object.lineWidth,cutouts:[],customWidth:false)
+                try insertTextBox(box,layerID:model.state.activeID,at:origin)
+                return
+            }
+            throw BoardError.invalid("剪贴板中没有可粘贴的图片。")
         }
     }
     override func selectAll(_ sender: Any?) { model.selection=model.state.rect; model.notify() }
+    private func insertTextBox(_ box: CopiedTextBox, layerID: UUID, at point: CGPoint) throws {
+        _=try model.editable(layerID); try model.bake(); selectedLayerIDs=[layerID]; model.state.activeID=layerID
+        model.selection=nil
+        let shiftedCutouts=box.cutouts.map { $0.offsetBy(dx:point.x-box.frame.minX,dy:point.y-box.frame.minY) }
+        var object=EditableObject(tool:.text,frame:CGRect(origin:point,size:box.frame.size),color:box.color,lineWidth:box.lineWidth,text:box.text,fontName:box.fontName,fontSize:box.fontSize,layerID:layerID,cutouts:shiftedCutouts,customWidth:box.customWidth)
+        object.fitText(maxWidth:model.state.size.width-point.x)
+        model.startObject(object)
+        window?.makeFirstResponder(canvas)
+    }
     private func insert(_ image: CGImage, layerID: UUID,at point: CGPoint) throws {
         _=try model.editable(layerID); try model.bake(); selectedLayerIDs=[layerID]; model.state.activeID=layerID
         model.selection=nil
@@ -460,6 +554,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     @objc func exportJPEG() { export(type:.jpeg) }
     private func export(type: UTType) {
         guard !busy else { return }
+        canvas.syncPendingTextFromEditor()
         let panel=NSSavePanel(); panel.allowedContentTypes=[type]; panel.nameFieldStringValue="画板.\(type.preferredFilenameExtension ?? "png")"
         guard panel.runModal() == .OK, let target=panel.url else { return }
         let snapshot=model.state, pending=model.pending; busy=true; updateStatus()
@@ -470,7 +565,9 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     }
     private func allowDiscard(afterSaving: (() -> Void)? = nil) -> Bool {
         guard !busy else { return false }
-        guard model.dirty || model.pending != nil else { return true }
+        canvas.syncPendingTextFromEditor()
+        guard hasUnsavedChanges else { return true }
+        if let confirmDiscardPrompt { return confirmDiscardPrompt { [weak self] in self?.save(as:false,completion:afterSaving) } }
         let alert=NSAlert(); alert.messageText="保存当前画板的更改？"; alert.informativeText="尚未保存的图层和内容会丢失。"; alert.addButton(withTitle:"保存…"); alert.addButton(withTitle:"取消"); alert.addButton(withTitle:"不保存")
         switch alert.runModal() {
         case .alertThirdButtonReturn: return true
@@ -478,16 +575,25 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         default: return false
         }
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { allowDiscard(afterSaving:{ sender.performClose(nil) }) }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        let shouldClose=allowDiscard(afterSaving:{ sender.performClose(nil) })
+        if shouldClose {
+            canvas.dismissTextEditor()
+            model.pending=nil
+            model.dirty=false
+            sender.isDocumentEdited=false
+        }
+        return shouldClose
+    }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if busy { return false }
         switch menuItem.action {
         case #selector(duplicateLayer), #selector(mergeLayer), #selector(renameLayer): return selectedLayerIDs.count == 1
         case #selector(undo(_:)):
-            if let text=window?.firstResponder as? NSTextView, text.isFieldEditor { menuItem.title="撤销"; return text.undoManager?.canUndo ?? false }
+            if let text=activeTextEditor { menuItem.title="撤销"; return text.undoManager?.canUndo ?? false }
             menuItem.title=model.pending != nil ? "撤销当前对象":"撤销\(model.undoStack.last.map { " \($0.name)" } ?? "")"; return model.pending != nil || !model.undoStack.isEmpty
         case #selector(redo(_:)):
-            if let text=window?.firstResponder as? NSTextView, text.isFieldEditor { return text.undoManager?.canRedo ?? false }
+            if let text=activeTextEditor { return text.undoManager?.canRedo ?? false }
             return !model.redoStack.isEmpty
         case #selector(cropSelection): return model.selection != nil
         default: return true

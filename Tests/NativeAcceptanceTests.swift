@@ -11,8 +11,8 @@ final class NativeAcceptanceTests: XCTestCase {
         board.toolControl.selectedSegment=Tool.allCases.firstIndex(of:tool)!
         return board
     }
-    private func mouse(_ board: BoardWindow,_ type: NSEvent.EventType,_ point: CGPoint,_ flags: NSEvent.ModifierFlags = []) -> NSEvent {
-        NSEvent.mouseEvent(with:type,location:board.canvas.convert(point,to:nil),modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:board.window!.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    private func mouse(_ board: BoardWindow,_ type: NSEvent.EventType,_ point: CGPoint,_ flags: NSEvent.ModifierFlags = [],clickCount: Int = 1) -> NSEvent {
+        NSEvent.mouseEvent(with:type,location:board.canvas.convert(point,to:nil),modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:board.window!.windowNumber,context:nil,eventNumber:1,clickCount:clickCount,pressure:1)!
     }
     private func drag(_ board: BoardWindow,from start: CGPoint,to end: CGPoint,flags: NSEvent.ModifierFlags = []) {
         board.canvas.mouseDown(with:mouse(board,.leftMouseDown,start,flags))
@@ -29,11 +29,16 @@ final class NativeAcceptanceTests: XCTestCase {
         drag(b,from:CGPoint(x:100,y:100),to:CGPoint(x:200,y:200))
         XCTAssertEqual(b.model.pending?.points.count,2)
         XCTAssertTrue(b.model.state.layers[0].raster.tiles.isEmpty)
-        drag(b,from:CGPoint(x:120,y:150),to:CGPoint(x:200,y:100))
-        XCTAssertEqual(b.model.pending?.points.first,CGPoint(x:120,y:150))
+
+        // Clicking/dragging outside on canvas without geometry mode confirms and bakes first instead of starting next stroke.
+        drag(b,from:CGPoint(x:300,y:300),to:CGPoint(x:360,y:340))
+        XCTAssertNil(b.model.pending)
         XCTAssertFalse(b.model.state.layers[0].raster.tiles.isEmpty)
         XCTAssertEqual(b.model.undoStack.count,1)
-        b.toolControl.selectedSegment=Tool.allCases.firstIndex(of:.select)!
+
+        // Next drag starts the second brush stroke, and dragging inside moves it directly with brush still selected.
+        drag(b,from:CGPoint(x:120,y:150),to:CGPoint(x:200,y:100))
+        XCTAssertEqual(b.model.pending?.points.first,CGPoint(x:120,y:150))
         drag(b,from:CGPoint(x:150,y:130),to:CGPoint(x:180,y:150))
         XCTAssertEqual(b.model.pending?.points.first,CGPoint(x:150,y:170))
         key(b,code:124); key(b,code:125,flags:.shift)
@@ -113,17 +118,138 @@ final class NativeAcceptanceTests: XCTestCase {
 
     func testTextChangesDoNotBakeAndLayerSwitchDoes() throws {
         let b=board(tool:.text)
-        b.textField.stringValue="验收文字"
-        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:80,y:80)))
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:80,y:80),clickCount:1))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:80,y:80),clickCount:1))
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:90,y:90),clickCount:2))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:90,y:90),clickCount:2))
+        XCTAssertTrue(b.canvas.isEditingText)
+        b.canvas.textEditor.insertText("验收文字",replacementRange:b.canvas.textEditor.selectedRange())
         XCTAssertEqual(b.model.pending?.text,"验收文字")
-        b.textField.stringValue="修改文字"; b.fontSizeField.doubleValue=48
+        b.canvas.textEditor.setSelectedRange(NSRange(location:0,length:2))
+        b.canvas.textEditor.insertText("修改",replacementRange:b.canvas.textEditor.selectedRange())
+        b.fontSizeField.doubleValue=48
         b.foreground.color=NSColor(srgbRed:0,green:0,blue:1,alpha:1)
-        b.settingsChanged(b.textField)
+        b.settingsChanged(b.fontSizeField); b.settingsChanged(b.foreground)
         XCTAssertEqual(b.model.pending?.text,"修改文字"); XCTAssertEqual(b.model.pending?.fontSize,48)
         XCTAssertTrue(b.model.undoStack.isEmpty)
         b.addLayer()
+        XCTAssertFalse(b.canvas.isEditingText)
         XCTAssertNil(b.model.pending); XCTAssertFalse(b.model.state.layers[0].raster.tiles.isEmpty)
         XCTAssertEqual(b.model.state.layers.count,2)
+        b.model.dirty=false
+    }
+
+    func testDoubleClickInlineTextCRUDAndEnterBakesWithFontAndSize() throws {
+        let b=board(tool:.text)
+        let settings=try XCTUnwrap(b.fontSizeField.superview as? NSStackView)
+        XCTAssertFalse(settings.arrangedSubviews.contains { ($0 as? NSTextField)?.placeholderString == "添加文字内容" })
+
+        drag(b,from:CGPoint(x:60,y:60),to:CGPoint(x:260,y:140))
+        XCTAssertEqual(b.model.pending?.tool,.text)
+        XCTAssertEqual(b.model.pending?.text,"")
+        XCTAssertFalse(b.canvas.isEditingText)
+
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:100,y:90),clickCount:2))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:100,y:90),clickCount:2))
+        XCTAssertTrue(b.canvas.isEditingText)
+        XCTAssertTrue(b.window?.firstResponder === b.canvas.textEditor)
+
+        b.canvas.textEditor.insertText("Hello 画板!",replacementRange:b.canvas.textEditor.selectedRange())
+        XCTAssertEqual(b.model.pending?.text,"Hello 画板!")
+        b.canvas.textEditor.deleteBackward(nil)
+        XCTAssertEqual(b.model.pending?.text,"Hello 画板")
+        b.canvas.textEditor.setSelectedRange(NSRange(location:0,length:6))
+        b.canvas.textEditor.insertText("顺手",replacementRange:b.canvas.textEditor.selectedRange())
+        XCTAssertEqual(b.model.pending?.text,"顺手画板")
+
+        b.fontName="Menlo"
+        b.fontSizeField.doubleValue=42
+        b.settingsChanged(b.fontSizeField)
+        XCTAssertEqual(b.model.pending?.fontName,"Menlo")
+        XCTAssertEqual(b.model.pending?.fontSize,42)
+        XCTAssertTrue(b.model.state.layers[0].raster.tiles.isEmpty)
+
+        XCTAssertTrue(b.canvas.textView(b.canvas.textEditor,doCommandBy:#selector(NSResponder.insertNewline(_:))))
+        XCTAssertFalse(b.canvas.isEditingText)
+        XCTAssertNil(b.model.pending)
+        XCTAssertFalse(b.model.state.layers[0].raster.tiles.isEmpty)
+        XCTAssertEqual(b.model.undoStack.count,1)
+        b.model.dirty=false
+    }
+
+    func testTextCopyPasteCopiesTransparentTextBoxWithoutBackground() throws {
+        let b=board(tool:.text)
+        let pb=NSPasteboard(name:NSPasteboard.Name("SimpleBoardTextTest-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        b.pasteboard=pb
+        let red=RGBA(r:1,g:0,b:0,a:1), blue=RGBA(r:0,g:0,b:1,a:1)
+        b.model.pending=EditableObject(tool:.rectangle,frame:CGRect(x:0,y:0,width:220,height:160),color:red,lineWidth:1,filled:true,layerID:b.model.state.activeID)
+        try b.model.bake()
+
+        b.foreground.color=blue.ns
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:20,y:20),clickCount:1))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:20,y:20),clickCount:1))
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:30,y:30),clickCount:2))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:30,y:30),clickCount:2))
+        b.canvas.textEditor.insertText("透明拷贝",replacementRange:b.canvas.textEditor.selectedRange())
+        b.canvas.endTextEditing()
+
+        let copiedImage=try b.model.copyImage(currentOnly:false)
+        let sampleCtx=try bitmapContext(1,1)
+        drawImage(copiedImage.cropping(to:CGRect(x:0,y:0,width:1,height:1))!,in:CGRect(x:0,y:0,width:1,height:1),on:sampleCtx)
+        let copiedAlpha=sampleCtx.data!.assumingMemoryBound(to:UInt8.self)[3]
+        XCTAssertEqual(copiedAlpha,0,"Copied text image background must be transparent")
+
+        b.copy(nil)
+        XCTAssertNotNil(b.model.pending)
+        b.paste(nil)
+        XCTAssertEqual(b.model.pending?.tool,.text)
+        XCTAssertEqual(b.model.pending?.text,"透明拷贝")
+        XCTAssertNil(b.model.pending?.image)
+
+        let delta=CGPoint(x:320-(b.model.pending?.frame.minX ?? 0),y:320-(b.model.pending?.frame.minY ?? 0))
+        b.model.pending?.move(by:delta)
+        try b.model.bake()
+        let composite=try b.model.state.composite()
+        let checkCtx=try bitmapContext(1,1)
+        drawImage(composite.cropping(to:CGRect(x:320,y:320,width:1,height:1))!,in:CGRect(x:0,y:0,width:1,height:1),on:checkCtx)
+        XCTAssertEqual(checkCtx.data!.assumingMemoryBound(to:UInt8.self)[3],0,"Pasted text box must remain transparent without red background")
+        b.model.dirty=false
+    }
+
+    func testOutsideClickConfirmsGeometryAndTextBeforeStartingNextDrag() throws {
+        let b=board(tool:.rectangle)
+        drag(b,from:CGPoint(x:50,y:50),to:CGPoint(x:150,y:120))
+        XCTAssertEqual(b.model.pending?.tool,.rectangle)
+        XCTAssertTrue(b.model.state.layers[0].raster.tiles.isEmpty)
+
+        drag(b,from:CGPoint(x:300,y:300),to:CGPoint(x:420,y:380))
+        XCTAssertNil(b.model.pending)
+        XCTAssertFalse(b.model.state.layers[0].raster.tiles.isEmpty)
+        XCTAssertEqual(b.model.undoStack.count,1)
+
+        drag(b,from:CGPoint(x:300,y:300),to:CGPoint(x:420,y:380))
+        XCTAssertEqual(b.model.pending?.frame,CGRect(x:300,y:300,width:120,height:80))
+        b.cancelObject()
+
+        b.toolControl.selectedSegment=Tool.allCases.firstIndex(of:.text)!
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:80,y:200),clickCount:1))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:80,y:200),clickCount:1))
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:90,y:210),clickCount:2))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:90,y:210),clickCount:2))
+        b.canvas.textEditor.insertText("点击烘焙",replacementRange:b.canvas.textEditor.selectedRange())
+        XCTAssertTrue(b.canvas.isEditingText)
+
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:500,y:500),clickCount:1))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:500,y:500),clickCount:1))
+        XCTAssertFalse(b.canvas.isEditingText)
+        XCTAssertNil(b.model.pending)
+        XCTAssertEqual(b.model.undoStack.count,2)
+
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:500,y:500),clickCount:1))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:500,y:500),clickCount:1))
+        XCTAssertEqual(b.model.pending?.tool,.text)
+        b.cancelObject()
         b.model.dirty=false
     }
 
@@ -193,5 +319,60 @@ final class NativeAcceptanceTests: XCTestCase {
         XCTAssertEqual(b.model.undoStack.count,20)
         b.undo(nil); XCTAssertEqual(b.model.state.layers.count,1)
         b.model.dirty=false
+    }
+
+    func testUnrecognizedBrushGeometryStrokeConfirmsOnOutsideClick() throws {
+        let b=board(tool:.brush)
+        b.geometry.state = .on
+        let scribble=[CGPoint(x:100,y:100),CGPoint(x:140,y:170),CGPoint(x:180,y:110),CGPoint(x:120,y:130),CGPoint(x:160,y:190),CGPoint(x:110,y:190),CGPoint(x:190,y:150)]
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,scribble[0]))
+        for point in scribble.dropFirst() {
+            b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,point))
+        }
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,scribble.last!))
+        XCTAssertEqual(b.model.pending?.tool,.brush)
+        XCTAssertTrue(b.model.state.layers[0].raster.tiles.isEmpty)
+
+        // Clicking/dragging outside on canvas confirms and bakes without starting a new stroke.
+        drag(b,from:CGPoint(x:360,y:360),to:CGPoint(x:420,y:420))
+        XCTAssertNil(b.model.pending)
+        XCTAssertFalse(b.model.state.layers[0].raster.tiles.isEmpty)
+        XCTAssertEqual(b.model.undoStack.count,1)
+
+        // Next drag starts a new stroke.
+        drag(b,from:CGPoint(x:360,y:360),to:CGPoint(x:420,y:420))
+        XCTAssertNotNil(b.model.pending)
+        b.cancelObject()
+        b.model.dirty=false
+    }
+
+    func testCloseAndTerminatePromptOnlyOnce() throws {
+        // 1. Closing window via close button then triggering applicationShouldTerminate prompts only once.
+        let b1=board(tool:.rectangle)
+        let appDelegate1=AppDelegate(); appDelegate1.board=b1
+        b1.showWindow(nil)
+        drag(b1,from:CGPoint(x:40,y:40),to:CGPoint(x:120,y:100))
+        try b1.model.bake()
+        XCTAssertTrue(b1.hasUnsavedChanges)
+        var prompts1=0
+        b1.confirmDiscardPrompt={ _ in prompts1 += 1; return true }
+        let window1=try XCTUnwrap(b1.window)
+        XCTAssertTrue(b1.windowShouldClose(window1))
+        window1.orderOut(nil)
+        XCTAssertEqual(appDelegate1.applicationShouldTerminate(NSApp),.terminateNow)
+        XCTAssertEqual(prompts1,1)
+
+        // 2. Quitting directly via Cmd+Q (applicationShouldTerminate) followed by window close check prompts only once.
+        let b2=board(tool:.rectangle)
+        let appDelegate2=AppDelegate(); appDelegate2.board=b2
+        b2.showWindow(nil)
+        drag(b2,from:CGPoint(x:40,y:40),to:CGPoint(x:120,y:100))
+        var prompts2=0
+        b2.confirmDiscardPrompt={ _ in prompts2 += 1; return true }
+        let window2=try XCTUnwrap(b2.window)
+        XCTAssertEqual(appDelegate2.applicationShouldTerminate(NSApp),.terminateNow)
+        XCTAssertTrue(b2.windowShouldClose(window2))
+        window2.orderOut(nil)
+        XCTAssertEqual(prompts2,1)
     }
 }

@@ -183,6 +183,8 @@ final class BoardModel {
     private(set) var undoStack: [HistoryEntry] = []
     private(set) var redoStack: [HistoryEntry] = []
     var changed: ((CGRect?) -> Void)?
+    var syncPending: (() -> Void)?
+    var willBake: (() -> Void)?
     var dirty = false
 
     func notify(_ region: CGRect? = nil) { changed?(region) }
@@ -200,7 +202,11 @@ final class BoardModel {
         return index
     }
     func bake() throws {
+        willBake?()
         guard let object=pending else { return }
+        if object.tool == .text && object.text.isEmpty && object.image == nil {
+            let old=object.bounds; pending=nil; notify(old); return
+        }
         let index=try editable(object.layerID)
         pending=nil
         do {
@@ -313,9 +319,24 @@ final class BoardModel {
         selection=nil; notify()
     }
     func copyImage(currentOnly: Bool) throws -> CGImage {
-        try state.composite(region:selection ?? pending?.bounds.intersection(state.rect),only:currentOnly ? state.activeID : nil,pending:pending)
+        syncPending?()
+        if selection == nil, let pending, pending.tool == .text {
+            return try pending.renderedImage()
+        }
+        return try state.composite(region:selection ?? pending?.bounds.intersection(state.rect),only:currentOnly ? state.activeID : nil,pending:pending)
     }
     func cut(currentOnly: Bool) throws -> CGImage {
+        willBake?()
+        if selection == nil, let object=pending, object.tool == .text {
+            _ = try editable(object.layerID)
+            let image = try object.renderedImage()
+            undoStack.append(HistoryEntry(name:"剪切",state:state,pending:object))
+            redoStack.removeAll()
+            pending=nil
+            dirty=true
+            notify(object.bounds)
+            return image
+        }
         let region=(selection ?? pending?.bounds ?? state.rect).intersection(state.rect).integral
         let image=try state.composite(region:region,only:currentOnly ? state.activeID : nil,pending:pending)
         let affected=state.layers.indices.filter { currentOnly ? state.layers[$0].id == state.activeID : state.layers[$0].visible }

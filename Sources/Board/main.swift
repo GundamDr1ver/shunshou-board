@@ -7,7 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let window=board?.window, !board.windowShouldClose(window) { return .terminateCancel }; return .terminateNow
+        if let window=board?.window, window.isVisible, !board.windowShouldClose(window) { return .terminateCancel }
+        return .terminateNow
     }
     func application(_ sender: NSApplication,open urls: [URL]) {
         if board == nil { board=BoardWindow(); buildMenu(); board.showWindow(nil) }
