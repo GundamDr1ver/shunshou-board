@@ -87,10 +87,9 @@ struct EditableObject {
     var image: CGImage?
     var layerID: UUID
     var cutouts: [CGRect] = []
-    var freehand = false
 
     func startsNextStroke(using tool: Tool) -> Bool {
-        (tool == .brush || tool == .eraser) && (freehand || self.tool == .brush || self.tool == .eraser)
+        (tool == .brush || tool == .eraser) && (self.tool == .brush || self.tool == .eraser)
     }
 
     var bounds: CGRect { frame.insetBy(dx: -max(lineWidth, 2) * 3, dy: -max(lineWidth, 2) * 3) }

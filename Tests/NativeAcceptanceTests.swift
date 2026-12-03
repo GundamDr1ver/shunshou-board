@@ -56,6 +56,47 @@ final class NativeAcceptanceTests: XCTestCase {
         b.cancelObject()
     }
 
+    func testRecognizedBrushShapesStayEditableWithBrushSelected() throws {
+        let rectangle = [CGPoint(x:100,y:100), CGPoint(x:200,y:100), CGPoint(x:200,y:180), CGPoint(x:100,y:180), CGPoint(x:100,y:100)]
+        let triangle = [CGPoint(x:150,y:100), CGPoint(x:200,y:190), CGPoint(x:100,y:190), CGPoint(x:150,y:100)]
+        let circle = (0...40).map { index -> CGPoint in
+            let angle = Double(index) * .pi / 20
+            return CGPoint(x:150 + 50 * cos(angle), y:150 + 50 * sin(angle))
+        }
+        for (corners, tool) in [(rectangle, Tool.rectangle), (triangle, .triangle), (circle, .ellipse)] {
+            let b = board(tool:.brush)
+            b.geometry.state = .on
+            var points = [corners[0]]
+            for (a, b) in zip(corners, corners.dropFirst()) {
+                points.append(CGPoint(x:(a.x+b.x)/2,y:(a.y+b.y)/2))
+                points.append(b)
+            }
+            b.canvas.mouseDown(with:mouse(b,.leftMouseDown,points[0]))
+            for point in points.dropFirst() {
+                b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,point))
+            }
+            b.canvas.mouseUp(with:mouse(b,.leftMouseUp,points[0]))
+            let shape = try XCTUnwrap(b.model.pending)
+            XCTAssertEqual(shape.tool,tool)
+            let frame = shape.frame
+            let handle = CGPoint(x:frame.maxX,y:frame.maxY)
+            drag(b,from:handle,to:handle)
+            XCTAssertEqual(b.model.pending?.frame,frame)
+            drag(b,from:handle,to:CGPoint(x:handle.x+30,y:handle.y+20))
+            let resized = CGRect(origin:frame.origin,size:CGSize(width:frame.width+30,height:frame.height+20))
+            XCTAssertEqual(b.model.pending?.frame,resized)
+            drag(b,from:CGPoint(x:resized.midX,y:resized.midY),to:CGPoint(x:resized.midX+40,y:resized.midY+25))
+            XCTAssertEqual(b.model.pending?.frame,resized.offsetBy(dx:40,dy:25))
+            XCTAssertEqual(b.model.pending?.tool,tool)
+            XCTAssertTrue(b.model.undoStack.isEmpty)
+            XCTAssertTrue(b.model.state.layers[0].raster.tiles.isEmpty)
+            drag(b,from:CGPoint(x:350,y:350),to:CGPoint(x:410,y:390))
+            XCTAssertEqual(b.model.undoStack.count,1)
+            XCTAssertFalse(b.model.state.layers[0].raster.tiles.isEmpty)
+            b.model.dirty=false
+        }
+    }
+
     func testShapeResizeSnapsItsEndpoint() throws {
         let b=board(tool:.rectangle)
         drag(b,from:CGPoint(x:103,y:107),to:CGPoint(x:207,y:183))

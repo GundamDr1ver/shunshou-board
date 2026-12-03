@@ -131,7 +131,7 @@ class CanvasView: NSView {
             default:
                 _=try model.editable()
                 drag = .draw
-                model.startObject(EditableObject(tool:controller.tool,points:[start],frame:CGRect(origin:start,size:CGSize(width:1,height:1)),color:controller.color,lineWidth:controller.lineWidth,filled:controller.filled,layerID:model.state.activeID,freehand:controller.tool == .brush || controller.tool == .eraser))
+                model.startObject(EditableObject(tool:controller.tool,points:[start],frame:CGRect(origin:start,size:CGSize(width:1,height:1)),color:controller.color,lineWidth:controller.lineWidth,filled:controller.filled,layerID:model.state.activeID))
             }
         } catch { drag = .none; controller.show(error) }
     }
