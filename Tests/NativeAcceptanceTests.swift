@@ -444,61 +444,43 @@ final class NativeAcceptanceTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(b.model.pending?.frame.width),99,accuracy:0.01)
         XCTAssertEqual(try XCTUnwrap(b.model.pending?.frame.height),79.2,accuracy:0.01)
 
-        // Click bottom mirror-flip triangle (11pt below bottom edge): mirrors across bottom edge
-        let beforeBottom=try XCTUnwrap(b.model.pending?.frame)
-        let bottomButton=CGPoint(x:beforeBottom.midX,y:beforeBottom.maxY+11)
+        // Click bottom mirror-flip triangle: flips vertically in place without moving frame or canvas
+        let beforeFlip=try XCTUnwrap(b.model.pending?.frame)
+        let canvasSizeBefore=b.model.state.size
+        let bottomButton=CGPoint(x:beforeFlip.midX,y:beforeFlip.maxY+11)
         b.canvas.mouseDown(with:mouse(b,.leftMouseDown,bottomButton))
         b.canvas.mouseUp(with:mouse(b,.leftMouseUp,bottomButton))
         let afterBottom=try XCTUnwrap(b.model.pending)
         XCTAssertTrue(afterBottom.flippedY)
-        XCTAssertEqual(afterBottom.frame.minY,beforeBottom.maxY,accuracy:0.01)
+        XCTAssertEqual(afterBottom.frame,beforeFlip)
+        XCTAssertEqual(b.model.state.size,canvasSizeBefore)
 
-        // Click top mirror-flip triangle twice so second flip crosses y < 0 and shifts canvas downward
-        let topButton1=CGPoint(x:afterBottom.frame.midX,y:afterBottom.frame.minY-11)
-        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,topButton1))
-        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,topButton1))
-        let backToTop=try XCTUnwrap(b.model.pending)
-        XCTAssertFalse(backToTop.flippedY)
-        XCTAssertEqual(backToTop.frame.minY,40,accuracy:0.01)
+        // Click top mirror-flip triangle: toggles vertical flip back in place
+        let topButton=CGPoint(x:afterBottom.frame.midX,y:afterBottom.frame.minY-11)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,topButton))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,topButton))
+        let afterTop=try XCTUnwrap(b.model.pending)
+        XCTAssertFalse(afterTop.flippedY)
+        XCTAssertEqual(afterTop.frame,beforeFlip)
 
-        let oldCanvasHeight=b.model.state.size.height
-        let topButton2=CGPoint(x:backToTop.frame.midX,y:backToTop.frame.minY-11)
-        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,topButton2))
-        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,topButton2))
-        let shiftedTop=try XCTUnwrap(b.model.pending)
-        XCTAssertTrue(shiftedTop.flippedY)
-        XCTAssertGreaterThanOrEqual(shiftedTop.frame.minY,0)
-        XCTAssertGreaterThan(b.model.state.size.height,oldCanvasHeight,"Canvas must expand downward when top flip crosses y < 0")
-
-        // Click right mirror-flip triangle (11pt right of right edge): mirrors across right edge
-        let rightButton=CGPoint(x:shiftedTop.frame.maxX+11,y:shiftedTop.frame.midY)
+        // Click right mirror-flip triangle: flips horizontally in place
+        let rightButton=CGPoint(x:afterTop.frame.maxX+11,y:afterTop.frame.midY)
         b.canvas.mouseDown(with:mouse(b,.leftMouseDown,rightButton))
         b.canvas.mouseUp(with:mouse(b,.leftMouseUp,rightButton))
         let afterRight=try XCTUnwrap(b.model.pending)
         XCTAssertTrue(afterRight.flippedX)
-        XCTAssertEqual(afterRight.frame.minX,shiftedTop.frame.maxX,accuracy:0.01)
+        XCTAssertEqual(afterRight.frame,beforeFlip)
 
-        // Click left mirror-flip triangle twice so second flip crosses x < 0 and expands canvas rightward
-        let leftButton1=CGPoint(x:afterRight.frame.minX-11,y:afterRight.frame.midY)
-        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,leftButton1))
-        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,leftButton1))
-        let backToLeft=try XCTUnwrap(b.model.pending)
-        XCTAssertFalse(backToLeft.flippedX)
-        XCTAssertEqual(backToLeft.frame.minX,shiftedTop.frame.minX,accuracy:0.01)
-
-        b.model.pending?.move(by:CGPoint(x:-60,y:0))
-        let nearLeftEdge=try XCTUnwrap(b.model.pending)
-        let oldCanvasWidth=b.model.state.size.width
-        let leftButton2=CGPoint(x:nearLeftEdge.frame.minX-11,y:nearLeftEdge.frame.midY)
-        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,leftButton2))
-        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,leftButton2))
-        let shiftedLeft=try XCTUnwrap(b.model.pending)
-        XCTAssertTrue(shiftedLeft.flippedX)
-        XCTAssertGreaterThanOrEqual(shiftedLeft.frame.minX,0)
-        XCTAssertGreaterThan(b.model.state.size.width,oldCanvasWidth,"Canvas must expand rightward when left flip crosses x < 0")
+        // Click left mirror-flip triangle: toggles horizontal flip back in place
+        let leftButton=CGPoint(x:afterRight.frame.minX-11,y:afterRight.frame.midY)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,leftButton))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,leftButton))
+        let afterLeft=try XCTUnwrap(b.model.pending)
+        XCTAssertFalse(afterLeft.flippedX)
+        XCTAssertEqual(afterLeft.frame,beforeFlip)
+        XCTAssertEqual(b.model.state.size,canvasSizeBefore)
 
         // Drag bottom-right outer curved arrow rotation arc with Shift to snap rotation around center
-        // (Move slightly down/right first so rotating stays inside top/left canvas boundary without extra shift)
         b.model.pending?.move(by:CGPoint(x:40,y:40))
         let readyToRotate=try XCTUnwrap(b.model.pending)
         let center=readyToRotate.center

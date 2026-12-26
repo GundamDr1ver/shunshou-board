@@ -162,20 +162,10 @@ struct EditableObject {
         resize(to: CGRect(origin: frame.origin, size: CGSize(width: newWidth, height: newHeight)))
     }
     mutating func flipMirror(_ edge: MirrorEdge) {
-        let w = frame.width, h = frame.height
-        let cs = cos(rotation), sn = sin(rotation)
         switch edge {
-        case .top:
-            move(by: CGPoint(x: h * sn, y: -h * cs))
+        case .top, .bottom:
             flippedY.toggle()
-        case .bottom:
-            move(by: CGPoint(x: -h * sn, y: h * cs))
-            flippedY.toggle()
-        case .left:
-            move(by: CGPoint(x: -w * cs, y: -w * sn))
-            flippedX.toggle()
-        case .right:
-            move(by: CGPoint(x: w * cs, y: w * sn))
+        case .left, .right:
             flippedX.toggle()
         }
     }

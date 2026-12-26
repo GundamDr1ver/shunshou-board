@@ -262,24 +262,10 @@ class CanvasView: NSView, NSTextViewDelegate {
 
     private func applyMirrorFlip(_ edge: MirrorEdge) {
         guard var object = model.pending else { return }
-        let beforeState = model.state, beforePending = model.pending
         let old = object.bounds
         object.flipMirror(edge)
         model.pending = object
-        do {
-            let prevSize = model.state.size
-            let shift = try model.expandCanvasToFitPending(recordUndo: false)
-            if shift != .zero {
-                model.recordHistory("镜像翻转扩展画布", state: beforeState, pending: beforePending)
-                syncSize(); needsDisplay = true; controller?.rulersChanged()
-            } else if model.state.size != prevSize {
-                syncSize(); needsDisplay = true; controller?.rulersChanged()
-            } else {
-                model.notify(old.union(model.pending?.bounds ?? old))
-            }
-        } catch {
-            controller?.show(error)
-        }
+        model.notify(old.union(object.bounds))
     }
 
     override func mouseDown(with event: NSEvent) {
