@@ -17,6 +17,59 @@ final class ColorHistory {
     }
 }
 
+final class RecentHistory {
+    static let maxCount = 10
+    static let storageKey = "recentDocumentPaths"
+    private let defaults: UserDefaults
+    private(set) var urls: [URL]
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        let stored = (defaults.stringArray(forKey: Self.storageKey) ?? [])
+            .filter { !$0.isEmpty }
+            .map { URL(fileURLWithPath: $0).standardizedFileURL }
+        var seen = Set<String>()
+        var unique: [URL] = []
+        for url in stored where seen.insert(url.path).inserted {
+            unique.append(url)
+        }
+        self.urls = Array(unique.prefix(Self.maxCount))
+    }
+
+    @discardableResult
+    func record(_ url: URL) -> Bool {
+        let normalized = url.standardizedFileURL
+        guard normalized.isFileURL, !normalized.path.isEmpty else { return false }
+        urls.removeAll { $0.path == normalized.path }
+        urls.insert(normalized, at: 0)
+        if urls.count > Self.maxCount {
+            urls = Array(urls.prefix(Self.maxCount))
+        }
+        persist()
+        return true
+    }
+
+    @discardableResult
+    func remove(_ url: URL) -> Bool {
+        let targetPath = url.standardizedFileURL.path
+        let before = urls.count
+        urls.removeAll { $0.path == targetPath }
+        guard urls.count != before else { return false }
+        persist()
+        return true
+    }
+
+    func clear() {
+        guard !urls.isEmpty else { return }
+        urls.removeAll()
+        persist()
+    }
+
+    private func persist() {
+        defaults.set(urls.map(\.path), forKey: Self.storageKey)
+    }
+}
+
 final class ColorSwatch: NSButton {
     var color=RGBA.clear
     override func draw(_ dirtyRect: NSRect) {

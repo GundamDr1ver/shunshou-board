@@ -4,7 +4,7 @@ import QuartzCore
 final class CrosshairOverlay: NSView {
     weak var canvas: CanvasView?
     let horizontal=CALayer(), vertical=CALayer()
-    let grid=CAShapeLayer(), selection=CAShapeLayer(), objectOutline=CAShapeLayer(), objectHandle=CAShapeLayer(), resizeOutline=CAShapeLayer()
+    let grid=CAShapeLayer(), selection=CAShapeLayer(), objectOutline=CAShapeLayer(), objectHandle=CAShapeLayer(), flipHandles=CAShapeLayer(), rotateHandle=CAShapeLayer(), resizeOutline=CAShapeLayer()
     private var gridClip=CGRect.null
     private var gridZoom: CGFloat=0
     private var gridSize=CGSize.zero
@@ -14,13 +14,19 @@ final class CrosshairOverlay: NSView {
         super.init(frame:frame)
         wantsLayer=true; layer?.isGeometryFlipped=true
         layer?.masksToBounds=true
-        for shape in [grid,selection,objectOutline,objectHandle,resizeOutline] {
+        for shape in [grid,selection,objectOutline,objectHandle,flipHandles,rotateHandle,resizeOutline] {
             shape.fillColor=nil; shape.strokeColor=NSColor.controlAccentColor.cgColor
             shape.lineWidth=1; layer?.addSublayer(shape)
         }
         grid.strokeColor=NSColor.black.withAlphaComponent(0.16).cgColor
         selection.lineDashPattern=[4,3]; objectOutline.lineDashPattern=[4,3]; resizeOutline.lineDashPattern=[6,4]
         objectHandle.fillColor=NSColor.controlAccentColor.cgColor
+        flipHandles.fillColor=NSColor.controlAccentColor.cgColor
+        flipHandles.strokeColor=NSColor.white.cgColor
+        flipHandles.lineWidth=1.2
+        rotateHandle.lineWidth=1.6
+        rotateHandle.lineCap = .round
+        rotateHandle.lineJoin = .round
         for line in [horizontal,vertical] {
             line.backgroundColor=NSColor.systemPink.withAlphaComponent(0.8).cgColor
             layer?.addSublayer(line)
@@ -52,8 +58,8 @@ final class CrosshairOverlay: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
         let visible=convert(clip.bounds,from:clip).intersection(bounds)
         let scale=window?.backingScaleFactor ?? 2
-        for shape in [grid,selection,objectOutline,objectHandle,resizeOutline] { shape.contentsScale=scale }
-        for shape in [selection,objectOutline,objectHandle,resizeOutline] { shape.frame=bounds }
+        for shape in [grid,selection,objectOutline,objectHandle,flipHandles,rotateHandle,resizeOutline] { shape.contentsScale=scale }
+        for shape in [selection,objectOutline,objectHandle,flipHandles,rotateHandle,resizeOutline] { shape.frame=bounds }
         if gridClip != clip.bounds || gridZoom != canvas.zoom || gridSize != canvas.model.state.size || grid.frame != bounds {
             gridClip=clip.bounds; gridZoom=canvas.zoom; gridSize=canvas.model.state.size
             grid.frame=bounds
@@ -75,10 +81,59 @@ final class CrosshairOverlay: NSView {
         }
         selection.path=canvas.model.selection.map { CGPath(rect:convert($0,from:canvas),transform:nil) }
         let object=canvas.showObjectOutline ? canvas.model.pending:nil
-        objectOutline.path=object.map { CGPath(rect:convert($0.frame,from:canvas),transform:nil) }
-        objectHandle.path=object.map {
-            let p=convert(CGPoint(x:$0.frame.maxX,y:$0.frame.maxY),from:canvas)
-            return CGPath(rect:CGRect(x:p.x-3.5,y:p.y-3.5,width:7,height:7),transform:nil)
+        if let object {
+            let centerOv=convert(object.center,from:canvas)
+            let wOv=object.frame.width*canvas.zoom, hOv=object.frame.height*canvas.zoom
+            var transform=CGAffineTransform(translationX:centerOv.x,y:centerOv.y).rotated(by:object.rotation)
+            objectOutline.path=CGPath(rect:CGRect(x:-wOv/2,y:-hOv/2,width:wOv,height:hOv),transform:&transform)
+            objectHandle.path=CGPath(rect:CGRect(x:wOv/2-3.5,y:hOv/2-3.5,width:7,height:7),transform:&transform)
+
+            let triangles=CGMutablePath()
+            // Top mirror-flip triangle button pointing upward
+            triangles.move(to:CGPoint(x:0,y:-hOv/2-15),transform:transform)
+            triangles.addLine(to:CGPoint(x:-6.5,y:-hOv/2-6),transform:transform)
+            triangles.addLine(to:CGPoint(x:6.5,y:-hOv/2-6),transform:transform)
+            triangles.closeSubpath()
+            // Bottom mirror-flip triangle button pointing downward
+            triangles.move(to:CGPoint(x:0,y:hOv/2+15),transform:transform)
+            triangles.addLine(to:CGPoint(x:-6.5,y:hOv/2+6),transform:transform)
+            triangles.addLine(to:CGPoint(x:6.5,y:hOv/2+6),transform:transform)
+            triangles.closeSubpath()
+            // Left mirror-flip triangle button pointing left
+            triangles.move(to:CGPoint(x:-wOv/2-15,y:0),transform:transform)
+            triangles.addLine(to:CGPoint(x:-wOv/2-6,y:-6.5),transform:transform)
+            triangles.addLine(to:CGPoint(x:-wOv/2-6,y:6.5),transform:transform)
+            triangles.closeSubpath()
+            // Right mirror-flip triangle button pointing right
+            triangles.move(to:CGPoint(x:wOv/2+15,y:0),transform:transform)
+            triangles.addLine(to:CGPoint(x:wOv/2+6,y:-6.5),transform:transform)
+            triangles.addLine(to:CGPoint(x:wOv/2+6,y:6.5),transform:transform)
+            triangles.closeSubpath()
+            flipHandles.path=triangles
+
+            // Curved double-arrow rotation arc slightly outside the bottom-right corner handle
+            let arc=CGMutablePath()
+            let corner=CGPoint(x:wOv/2,y:hOv/2)
+            let r: CGFloat=14
+            let a0: CGFloat = -0.15, a1: CGFloat = .pi/2 + 0.15
+            arc.addArc(center:corner,radius:r,startAngle:a0,endAngle:a1,clockwise:false,transform:transform)
+            let p0=CGPoint(x:corner.x+r*cos(a0),y:corner.y+r*sin(a0))
+            let back0=atan2(cos(a0),-sin(a0))
+            let wing: CGFloat=4.5
+            arc.move(to:CGPoint(x:p0.x+wing*cos(back0-0.55),y:p0.y+wing*sin(back0-0.55)),transform:transform)
+            arc.addLine(to:p0,transform:transform)
+            arc.addLine(to:CGPoint(x:p0.x+wing*cos(back0+0.55),y:p0.y+wing*sin(back0+0.55)),transform:transform)
+            let p1=CGPoint(x:corner.x+r*cos(a1),y:corner.y+r*sin(a1))
+            let back1=atan2(-cos(a1),sin(a1))
+            arc.move(to:CGPoint(x:p1.x+wing*cos(back1-0.55),y:p1.y+wing*sin(back1-0.55)),transform:transform)
+            arc.addLine(to:p1,transform:transform)
+            arc.addLine(to:CGPoint(x:p1.x+wing*cos(back1+0.55),y:p1.y+wing*sin(back1+0.55)),transform:transform)
+            rotateHandle.path=arc
+        } else {
+            objectOutline.path=nil
+            objectHandle.path=nil
+            flipHandles.path=nil
+            rotateHandle.path=nil
         }
         resizeOutline.path=canvas.resizePreview.map { CGPath(rect:convert(CGRect(origin:.zero,size:$0),from:canvas),transform:nil) }
     }

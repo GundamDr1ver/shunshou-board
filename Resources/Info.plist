@@ -10,6 +10,7 @@
 <key>CFBundleShortVersionString</key><string>0.1.7</string>
 <key>CFBundleVersion</key><string>8</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>CFBundleDocumentTypes</key><array><dict>
@@ -19,6 +20,11 @@
 <key>LSHandlerRank</key><string>Owner</string>
 <key>LSItemContentTypes</key><array><string>com.vinasky.simpleboard.project</string></array>
 <key>LSTypeIsPackage</key><true/>
+</dict><dict>
+<key>CFBundleTypeName</key><string>图像文件</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>public.image</string></array>
 </dict></array>
 <key>UTExportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>com.vinasky.simpleboard.project</string>

@@ -2,6 +2,7 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var board: BoardWindow!
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
     func applicationDidFinishLaunching(_ notification: Notification) {
         if board == nil { board=BoardWindow(); buildMenu() }; board.showWindow(nil); NSApp.activate(ignoringOtherApps:true)
     }
@@ -29,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let file=submenu("文件")
         add(file,"新建",#selector(BoardWindow.newDocument),"n",.command,board)
         add(file,"打开…",#selector(BoardWindow.openDocument),"o",.command,board)
+        let recentItem=NSMenuItem(title:"最近打开",action:nil,keyEquivalent:"")
+        recentItem.submenu=board.recentMenu
+        file.addItem(recentItem)
         add(file,"添加图片…",#selector(BoardWindow.importImage),"i",.command,board)
         file.addItem(.separator()); add(file,"保存工程…",#selector(BoardWindow.saveDocument),"s",.command,board)
         add(file,"工程另存为…",#selector(BoardWindow.saveAs),"s",[.command,.shift],board)
@@ -61,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+UserDefaults.standard.register(defaults:["NSRecentDocumentsLimit":RecentHistory.maxCount])
 let application=NSApplication.shared
 let delegate=AppDelegate()
 application.setActivationPolicy(.regular)

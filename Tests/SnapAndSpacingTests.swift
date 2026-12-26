@@ -15,30 +15,42 @@ final class SnapAndSpacingTests: XCTestCase {
     func testSnapFieldDoesNotChangeObjectStyleAndRefreshesFeedback() {
         let b=board(.rectangle), blue=RGBA(r:0,g:0,b:1,a:1)
         b.model.startObject(EditableObject(tool:.rectangle,frame:CGRect(x:10,y:10,width:40,height:40),color:blue,lineWidth:8,layerID:b.model.state.activeID))
-        b.snapField.integerValue=40; b.settingsChanged(b.snapField)
+        // Threshold 75pt: at zoom 2.0, 40 * 2.0 = 80 >= 75 -> labelStep 40 -> 10px snap
+        b.scroll.magnification=2.0; b.rulersChanged()
+        XCTAssertEqual(BoardRuler.scaleSteps(forZoom:2.0).labelStep,40)
+        XCTAssertEqual(b.snapStep,10)
+        XCTAssertTrue(b.crosshairHint.stringValue.contains("吸附 10 px"))
+        // Just below critical 40->80 threshold (75/40 = 1.875): at zoom 1.8, 40 * 1.8 = 72 < 75 -> labelStep 80 -> 20px snap
+        b.scroll.magnification=1.8; b.rulersChanged()
+        XCTAssertEqual(BoardRuler.scaleSteps(forZoom:1.8).labelStep,80)
+        XCTAssertEqual(b.snapStep,20)
+        // Zoom 0.75: 80 * 0.75 = 60 < 75 -> labelStep 160 -> 40px snap
+        b.scroll.magnification=0.75; b.rulersChanged()
+        XCTAssertEqual(BoardRuler.scaleSteps(forZoom:0.75).labelStep,160)
+        XCTAssertEqual(b.snapStep,40)
         XCTAssertEqual(b.model.pending?.lineWidth,8); XCTAssertEqual(b.model.pending?.color,blue)
-        XCTAssertTrue(b.status.stringValue.contains("吸附 40 px"))
+        XCTAssertTrue(b.crosshairHint.stringValue.contains("吸附 40 px"))
         b.model.cancel()
     }
 
     func testReleaseWithShiftUsesFinalSnappedEndpointAtDifferentSteps() throws {
-        for (step,expected) in [(10,CGPoint(x:240,y:210)),(40,CGPoint(x:240,y:200))] {
-            let b=board(.line); b.snapField.integerValue=step
+        for (zoom,expected) in [(CGFloat(2.0),CGPoint(x:240,y:210)),(CGFloat(0.75),CGPoint(x:240,y:200))] {
+            let b=board(.line); b.scroll.magnification=zoom; b.rulersChanged()
             b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:103,y:107)))
             b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,CGPoint(x:232,y:212)))
             b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:236,y:214),.shift))
             XCTAssertEqual(b.model.pending?.points.last,expected)
             b.model.cancel()
         }
-        let b=board(.select); b.snapField.integerValue=25
-        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:33,y:37),.shift))
+        let b=board(.select); b.scroll.magnification=1.0; b.rulersChanged() // snapStep = 20
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:23,y:27),.shift))
         b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,CGPoint(x:110,y:113)))
-        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:119,y:128),.shift))
-        XCTAssertEqual(b.model.selection,CGRect(x:25,y:25,width:100,height:100))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:119,y:122),.shift))
+        XCTAssertEqual(b.model.selection,CGRect(x:20,y:20,width:100,height:100))
     }
 
     func testObjectSnapUsesGrabOffsetWithoutIncrementalRoundingDrift() {
-        let b=board(.select)
+        let b=board(.select); b.scroll.magnification=2.0; b.rulersChanged() // snapStep = 10
         b.model.startObject(EditableObject(tool:.rectangle,frame:CGRect(x:13,y:17,width:100,height:80),color:.black,lineWidth:1,layerID:b.model.state.activeID))
         b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:46,y:49),.shift))
         b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,CGPoint(x:86,y:89),.shift))
@@ -48,16 +60,16 @@ final class SnapAndSpacingTests: XCTestCase {
     }
 
     func testModifierChangeUsesLastMousePositionAndNewSpacing() throws {
-        let b=board(.line)
+        let b=board(.line); b.scroll.magnification=2.0; b.rulersChanged() // snapStep = 10
         b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:33,y:37)))
         b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,CGPoint(x:116,y:128)))
         let shift=try XCTUnwrap(NSEvent.keyEvent(with:.flagsChanged,location:.zero,modifierFlags:.shift,timestamp:0,windowNumber:b.window!.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:56))
         b.canvas.flagsChanged(with:shift)
         XCTAssertEqual(b.canvas.pointer,CGPoint(x:120,y:130))
-        b.snapField.integerValue=25; b.settingsChanged(b.snapField)
-        XCTAssertEqual(b.canvas.pointer,CGPoint(x:125,y:125))
+        b.scroll.magnification=1.0; b.rulersChanged() // snapStep adapts automatically to 20
+        XCTAssertEqual(b.canvas.pointer,CGPoint(x:120,y:120))
         b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:116,y:128),.shift))
-        XCTAssertEqual(b.model.pending?.points.last,CGPoint(x:125,y:125))
+        XCTAssertEqual(b.model.pending?.points.last,CGPoint(x:120,y:120))
         b.model.cancel()
     }
 

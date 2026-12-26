@@ -178,13 +178,44 @@ final class InteractionUpdateTests: XCTestCase {
         b.foreground.sendAction(b.foreground.action,to:b)
         b.window?.setContentSize(CGSize(width:1180,height:800)); b.window?.contentView?.layoutSubtreeIfNeeded()
         let settings=try XCTUnwrap(b.foreground.superview as? NSStackView)
-        let snap=try XCTUnwrap(settings.arrangedSubviews.firstIndex(of:b.snapField))
+        let fontIdx=try XCTUnwrap(settings.arrangedSubviews.firstIndex(of:b.fontSizeField))
         let sampler=try XCTUnwrap(settings.arrangedSubviews.firstIndex { ($0 as? NSButton)?.action == #selector(BoardWindow.sampleColor) })
         let color=try XCTUnwrap(settings.arrangedSubviews.firstIndex(of:b.foreground))
-        XCTAssertGreaterThan(sampler,snap); XCTAssertGreaterThan(color,sampler)
+        XCTAssertGreaterThan(sampler,fontIdx); XCTAssertGreaterThan(color,sampler)
         XCTAssertTrue(b.historyRow.superview === settings)
         if let history=settings.arrangedSubviews.firstIndex(of:b.historyRow) { XCTAssertGreaterThan(history,color) }
+        // Verify light dividers precede text-field option groups in row 2 and row 3
+        XCTAssertTrue(settings.arrangedSubviews.contains { $0 is ToolbarDivider })
         let content=try XCTUnwrap(b.window?.contentView), root=try XCTUnwrap(content.subviews.first as? NSStackView)
+        let operations=try XCTUnwrap(root.arrangedSubviews[2] as? NSStackView)
+        XCTAssertTrue(operations.arrangedSubviews.contains { $0 is ToolbarDivider })
+        // Verify uniform 28pt height across segmented control, buttons, text fields, and color well
+        XCTAssertEqual(b.toolControl.frame.height,toolbarControlHeight,accuracy:0.5)
+        XCTAssertEqual(b.widthField.frame.height,toolbarControlHeight,accuracy:0.5)
+        XCTAssertEqual(b.fontSizeField.frame.height,toolbarControlHeight,accuracy:0.5)
+        XCTAssertEqual(b.objectWidth.frame.height,toolbarControlHeight,accuracy:0.5)
+        XCTAssertEqual(b.scaleObjectDownButton.frame.height,toolbarControlHeight,accuracy:0.5)
+        XCTAssertEqual(b.scaleObjectUpButton.frame.height,toolbarControlHeight,accuracy:0.5)
+        XCTAssertEqual(b.foreground.frame.height,toolbarControlHeight,accuracy:0.5)
+        // Verify brush segment arrow indicator & right-aligned status bar crosshair + snap hint under canvas area
+        XCTAssertTrue((b.toolControl.label(forSegment:1) ?? "").contains("▾"))
+        XCTAssertFalse(b.status.stringValue.contains("吸附"))
+        XCTAssertTrue(b.crosshairHint.stringValue.hasPrefix("⌘R 开启十字线 · "))
+        XCTAssertTrue(b.crosshairHint.stringValue.hasSuffix("吸附 \(b.snapStep) px"))
+        b.toggleCrosshair()
+        XCTAssertTrue(b.crosshairHint.stringValue.contains("⌘R 关闭十字线"))
+        XCTAssertTrue(b.crosshairHint.stringValue.contains("按住 ⇧ 移动"))
+        XCTAssertTrue(b.crosshairHint.stringValue.contains("⇧⌘R 锁定"))
+        XCTAssertTrue(b.crosshairHint.stringValue.hasSuffix("吸附 \(b.snapStep) px"))
+        XCTAssertGreaterThan(content.convert(b.crosshairHint.bounds,from:b.crosshairHint).minX,content.convert(b.status.bounds,from:b.status).maxX)
+        // Verify crosshairHint aligns to the right edge of the canvas scroll area (left of vertical ruler, no overlap)
+        let canvasRightEdge=content.convert(b.scroll.bounds,from:b.scroll).maxX
+        let hintRightEdge=content.convert(b.crosshairHint.bounds,from:b.crosshairHint).maxX
+        XCTAssertLessThanOrEqual(hintRightEdge,canvasRightEdge)
+        XCTAssertEqual(canvasRightEdge-hintRightEdge,8,accuracy:2.5)
+        // Verify uniform 24pt height matching native segmented control
+        XCTAssertEqual(toolbarControlHeight,24)
+        XCTAssertEqual(b.toolControl.frame.height,24,accuracy:0.5)
         XCTAssertEqual(root.arrangedSubviews.firstIndex(where:{$0 is NSBox}),3)
         XCTAssertLessThanOrEqual(content.convert(b.historyRow.bounds,from:b.historyRow).maxX,content.bounds.maxX)
         XCTAssertEqual(b.mergeLayerButton.title,"合并↓")
@@ -200,6 +231,77 @@ final class InteractionUpdateTests: XCTestCase {
         let last=history.colors[5]; history.record(last)
         XCTAssertEqual(history.colors.count,12); XCTAssertEqual(ColorHistory(defaults:defaults).colors.first,last)
         let b=BoardWindow(defaults:defaults); XCTAssertEqual(b.historyRow.arrangedSubviews.compactMap { $0 as? ColorSwatch }.count,12)
+    }
+
+    func testRecentMenuKeepsTenItemsAndMissingClickPromptsAndRemovesRecord() throws {
+        let domain="SimpleBoard-recents-\(UUID().uuidString)"
+        let defaults=try XCTUnwrap(UserDefaults(suiteName:domain))
+        defer { defaults.removePersistentDomain(forName:domain) }
+
+        let tempDir=FileManager.default.temporaryDirectory.appendingPathComponent("SimpleBoardRecentTest-\(UUID().uuidString)",isDirectory:true)
+        try FileManager.default.createDirectory(at:tempDir,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:tempDir) }
+
+        let b=BoardWindow(defaults:defaults,syncSystemRecents:false)
+        let delegate=AppDelegate(); delegate.board=b; delegate.buildMenu()
+        defer { NSApp.mainMenu=nil }
+
+        // Verify File > 最近打开 submenu exists right under 打开…
+        let fileMenu=try XCTUnwrap(NSApp.mainMenu?.items.first(where:{$0.title == "文件"})?.submenu)
+        let recentMenuItem=try XCTUnwrap(fileMenu.items.first(where:{$0.title == "最近打开"}))
+        XCTAssertTrue(recentMenuItem.submenu === b.recentMenu)
+        XCTAssertEqual(b.recentMenu.items.first?.title,"无最近打开的文件")
+
+        // Record 13 files; verify cap is strictly 10 and most recent is first
+        var urls: [URL]=[]
+        for i in 1...13 {
+            let url=tempDir.appendingPathComponent("工程\(i).sboard")
+            try ProjectFile.save(BoardState(),to:url)
+            urls.append(url)
+            b.recordRecentFile(url)
+        }
+        XCTAssertEqual(b.recentHistory.urls.count,10)
+        XCTAssertEqual(b.recentHistory.urls.first,urls[12].standardizedFileURL)
+        XCTAssertEqual(b.recentHistory.urls.last,urls[3].standardizedFileURL)
+        // Re-recording an older entry promotes it to index 0 without exceeding 10
+        b.recordRecentFile(urls[5])
+        XCTAssertEqual(b.recentHistory.urls.count,10)
+        XCTAssertEqual(b.recentHistory.urls.first,urls[5].standardizedFileURL)
+        XCTAssertEqual(RecentHistory(defaults:defaults).urls.count,10)
+
+        // Delete the file on disk, then click its menu item -> must prompt AND delete the record
+        let deletedURL=urls[5].standardizedFileURL
+        try FileManager.default.removeItem(at:deletedURL)
+        var promptedURL: URL?
+        var promptedMessage=""
+        b.missingRecentFileHandler={ url, msg in
+            promptedURL=url
+            promptedMessage=msg
+        }
+        let clickedItem=try XCTUnwrap(b.recentMenu.items.first(where:{ ($0.representedObject as? URL)?.standardizedFileURL == deletedURL }))
+        b.openRecentMenuItem(clickedItem)
+
+        XCTAssertEqual(promptedURL,deletedURL)
+        XCTAssertTrue(promptedMessage.contains("工程6.sboard"))
+        XCTAssertFalse(b.recentHistory.urls.contains(deletedURL))
+        XCTAssertEqual(b.recentHistory.urls.count,9)
+        XCTAssertEqual(RecentHistory(defaults:defaults).urls.count,9)
+        XCTAssertFalse(b.recentMenu.items.contains(where:{ ($0.representedObject as? URL)?.standardizedFileURL == deletedURL }))
+
+        // Opening another deleted file via AppDelegate.application(_:open:) (Dock recent click after Cmd+Q) also prompts and removes it
+        let dockDeletedURL=urls[12].standardizedFileURL
+        try FileManager.default.removeItem(at:dockDeletedURL)
+        promptedURL=nil
+        delegate.application(NSApp,open:[dockDeletedURL])
+        XCTAssertEqual(promptedURL,dockDeletedURL)
+        XCTAssertFalse(b.recentHistory.urls.contains(dockDeletedURL))
+        XCTAssertEqual(b.recentHistory.urls.count,8)
+
+        // Clearing recent documents empties menu & persisted history
+        b.clearRecentDocuments(nil)
+        XCTAssertTrue(b.recentHistory.urls.isEmpty)
+        XCTAssertTrue(RecentHistory(defaults:defaults).urls.isEmpty)
+        XCTAssertEqual(b.recentMenu.items.first?.title,"无最近打开的文件")
     }
 
     func testGridAndSelectionPathsStayCompleteAcrossPartialRedrawAndScroll() throws {

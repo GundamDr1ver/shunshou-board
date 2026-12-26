@@ -54,13 +54,17 @@ class CanvasView: NSView, NSTextViewDelegate {
     var trackingCrosshair = true
     var frozenPoint = CGPoint.zero
     private var track: NSTrackingArea?
-    private enum Drag { case none, draw, move, resizeObject, select, expand, pixel }
+    private enum Drag { case none, draw, move, resizeObject, rotateObject, select, expand, pixel }
     private var drag = Drag.none
     private var start = CGPoint.zero
     private var previous = CGPoint.zero
     private var rawPointer = CGPoint.zero
     private(set) var snapping = false
     private var originalFrame = CGRect.zero
+    private var originalObject: EditableObject?
+    private var rotationCenter = CGPoint.zero
+    private var initialRotation: CGFloat = 0
+    private var dragStartAngle: CGFloat = 0
     private var initialCanvas = CGSize.zero
     private var dirtyError: String?
     private var panStart=CGPoint.zero
@@ -70,7 +74,7 @@ class CanvasView: NSView, NSTextViewDelegate {
     var showObjectOutline: Bool { drag != .draw || model.pending?.tool == .text }
 
     init(model: BoardModel) {
-        self.model=model; super.init(frame:CGRect(origin:.zero,size:CGSize(width:model.state.size.width+20,height:model.state.size.height+20)))
+        self.model=model; super.init(frame:CGRect(origin:.zero,size:CGSize(width:model.state.size.width+36,height:model.state.size.height+36)))
         textEditor.canvasView=self; textEditor.delegate=self; addSubview(textEditor)
         registerForDraggedTypes([.fileURL,.tiff,.png])
         setAccessibilityElement(true); setAccessibilityLabel("画布"); setAccessibilityRole(.image)
@@ -83,7 +87,7 @@ class CanvasView: NSView, NSTextViewDelegate {
         addTrackingArea(track!)
     }
     func syncSize() {
-        let size=CGSize(width:model.state.size.width+20,height:model.state.size.height+20)
+        let size=CGSize(width:model.state.size.width+36,height:model.state.size.height+36)
         if frame.size != size { setFrameSize(size) }
     }
     var zoom: CGFloat { enclosingScrollView?.magnification ?? 1 }
@@ -173,11 +177,14 @@ class CanvasView: NSView, NSTextViewDelegate {
         guard isEditingText, var object=model.pending, object.tool == .text else { return }
         let old=object.bounds
         object.text=textEditor.string
-        object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+        object.fitText(maxWidth:max(240,model.state.size.width-object.frame.minX))
         model.pending=object
         textEditor.frame=object.frame
         textEditor.textContainer?.containerSize=CGSize(width:max(1,object.frame.width),height:.greatestFiniteMagnitude)
-        model.notify(old.union(object.bounds))
+        let prevSize=model.state.size
+        _ = try? model.expandCanvasToFitPending(recordUndo:false)
+        if model.state.size != prevSize { syncSize(); needsDisplay=true; controller?.rulersChanged() }
+        else { model.notify(old.union(object.bounds)) }
     }
     func textDidEndEditing(_ notification: Notification) {
         if isEditingText { endTextEditing() }
@@ -229,6 +236,52 @@ class CanvasView: NSView, NSTextViewDelegate {
         pointer=position(event); controller?.crosshairOverlay.update()
         controller?.updateStatus()
     }
+    private enum ObjectControlHit { case topFlip, bottomFlip, leftFlip, rightFlip, resize, rotate, body }
+
+    private func hitTestPendingObject(_ object: EditableObject, at hit: CGPoint) -> ObjectControlHit? {
+        let local = object.canvasToLocal(hit)
+        let hw = object.frame.width / 2, hh = object.frame.height / 2
+        let lxPt = local.x * zoom, lyPt = local.y * zoom
+        let hwPt = hw * zoom, hhPt = hh * zoom
+        // Top, bottom, left & right mirror-flip triangle buttons
+        if abs(lxPt) <= 10 && lyPt >= -hhPt - 19 && lyPt <= -hhPt - 3 { return .topFlip }
+        if abs(lxPt) <= 10 && lyPt >= hhPt + 3 && lyPt <= hhPt + 19 { return .bottomFlip }
+        if abs(lyPt) <= 10 && lxPt >= -hwPt - 19 && lxPt <= -hwPt - 3 { return .leftFlip }
+        if abs(lyPt) <= 10 && lxPt >= hwPt + 3 && lxPt <= hwPt + 19 { return .rightFlip }
+        // Bottom-right square resize handle
+        if abs(lxPt - hwPt) <= 7.5 && abs(lyPt - hhPt) <= 7.5 { return .resize }
+        // Bottom-right outer curved arrow rotation arc
+        let cdx = lxPt - hwPt, cdy = lyPt - hhPt
+        let cr = hypot(cdx, cdy)
+        if cr >= 8 && cr <= 24 && cdx >= -6 && cdy >= -6 { return .rotate }
+        // Object body (with generous stroke margin)
+        let margin = max(object.lineWidth, 2) * 3
+        if abs(local.x) <= hw + margin && abs(local.y) <= hh + margin { return .body }
+        return nil
+    }
+
+    private func applyMirrorFlip(_ edge: MirrorEdge) {
+        guard var object = model.pending else { return }
+        let beforeState = model.state, beforePending = model.pending
+        let old = object.bounds
+        object.flipMirror(edge)
+        model.pending = object
+        do {
+            let prevSize = model.state.size
+            let shift = try model.expandCanvasToFitPending(recordUndo: false)
+            if shift != .zero {
+                model.recordHistory("镜像翻转扩展画布", state: beforeState, pending: beforePending)
+                syncSize(); needsDisplay = true; controller?.rulersChanged()
+            } else if model.state.size != prevSize {
+                syncSize(); needsDisplay = true; controller?.rulersChanged()
+            } else {
+                model.notify(old.union(model.pending?.bounds ?? old))
+            }
+        } catch {
+            controller?.show(error)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard controller?.busy != true else { return }
         let wasEditingText=isEditingText
@@ -238,19 +291,46 @@ class CanvasView: NSView, NSTextViewDelegate {
         controller?.crosshairOverlay.update()
         let hit=convert(event.locationInWindow,from:nil)
         let s=model.state.size
-        if hit.x >= s.width-3/zoom || hit.y >= s.height-3/zoom {
-            do { try model.bake(); drag = .expand; start=hit; initialCanvas=s; resizePreview=s; originalFrame=CGRect(x:0,y:0,width:hit.x >= s.width-3/zoom ? 1:0,height:hit.y >= s.height-3/zoom ? 1:0); controller?.crosshairOverlay.updateGuides() } catch { controller?.show(error) }; return
-        }
-        guard model.state.rect.contains(hit), let controller else { return }
-        let editingPixels=pixelEditing && (controller.tool == .brush || controller.tool == .eraser)
+        let editingPixels=pixelEditing && (controller?.tool == .brush || controller?.tool == .eraser)
+
+        // Check active pending object handles first so edge-adjacent handles remain clickable.
         if let object=model.pending, !editingPixels {
-            let handle=CGRect(x:object.frame.maxX-8/zoom,y:object.frame.maxY-8/zoom,width:16/zoom,height:16/zoom)
-            if handle.contains(hit) { drag = .resizeObject; start=hit; originalFrame=object.frame; return }
-            if !wasEditingText {
-                if object.tool == .text, event.clickCount >= 2, object.bounds.contains(hit) {
+            if let controlHit=hitTestPendingObject(object,at:hit), controlHit != .body {
+                switch controlHit {
+                case .topFlip:
+                    drag = .none; applyMirrorFlip(.top); return
+                case .bottomFlip:
+                    drag = .none; applyMirrorFlip(.bottom); return
+                case .leftFlip:
+                    drag = .none; applyMirrorFlip(.left); return
+                case .rightFlip:
+                    drag = .none; applyMirrorFlip(.right); return
+                case .resize:
+                    drag = .resizeObject; start=hit; originalFrame=object.frame; originalObject=object; return
+                case .rotate:
+                    drag = .rotateObject; start=hit; originalObject=object; rotationCenter=object.center
+                    initialRotation=object.rotation; dragStartAngle=atan2(hit.y-rotationCenter.y,hit.x-rotationCenter.x); return
+                case .body: break
+                }
+            }
+        }
+
+        let onRightEdge = abs(hit.x - s.width) <= 6/zoom && hit.y >= -4/zoom && hit.y <= s.height + 8/zoom
+        let onBottomEdge = abs(hit.y - s.height) <= 6/zoom && hit.x >= -4/zoom && hit.x <= s.width + 8/zoom
+        if onRightEdge || onBottomEdge {
+            drag = .expand; start=hit; initialCanvas=s; resizePreview=s
+            originalFrame=CGRect(x:0,y:0,width:onRightEdge ? 1:0,height:onBottomEdge ? 1:0)
+            controller?.crosshairOverlay.updateGuides()
+            return
+        }
+
+        guard model.state.rect.contains(hit), let controller else { return }
+        if let object=model.pending, !editingPixels {
+            if !wasEditingText, hitTestPendingObject(object,at:hit) == .body {
+                if object.tool == .text, event.clickCount >= 2 {
                     drag = .none; beginTextEditing(); return
                 }
-                if object.bounds.contains(hit) { drag = .move; start=hit; originalFrame=object.frame; return }
+                drag = .move; start=hit; originalFrame=object.frame; originalObject=object; return
             }
             do { try model.bake(); model.selection=nil } catch { controller.show(error) }
             drag = .none
@@ -307,21 +387,66 @@ class CanvasView: NSView, NSTextViewDelegate {
                 guard var object=model.pending else { return }
                 let old=object.bounds
                 let origin=aligned(CGPoint(x:originalFrame.minX+rawPointer.x-start.x,y:originalFrame.minY+rawPointer.y-start.y))
-                object.move(by:CGPoint(x:origin.x-object.frame.minX,y:origin.y-object.frame.minY)); model.pending=object; model.notify(old.union(object.bounds))
+                object.move(by:CGPoint(x:origin.x-object.frame.minX,y:origin.y-object.frame.minY))
+                model.pending=object
+                let box=object.occupiedBounds, prevSize=model.state.size
+                if ceil(box.maxX) > prevSize.width || ceil(box.maxY) > prevSize.height {
+                    model.state.size=CGSize(width:max(prevSize.width,ceil(box.maxX)),height:max(prevSize.height,ceil(box.maxY)))
+                    model.dirty=true; syncSize(); needsDisplay=true; controller?.rulersChanged()
+                } else {
+                    model.notify(old.union(object.bounds))
+                }
             case .resizeObject:
                 guard var object=model.pending else { return }
                 let old=object.bounds
-                let end=aligned(CGPoint(x:originalFrame.maxX+rawPointer.x-start.x,y:originalFrame.maxY+rawPointer.y-start.y))
-                object.resize(to:CGRect(x:originalFrame.minX,y:originalFrame.minY,width:max(1,end.x-originalFrame.minX),height:max(1,end.y-originalFrame.minY)))
-                model.pending=object; model.notify(old.union(object.bounds))
+                if object.rotation == 0 {
+                    let end=aligned(CGPoint(x:originalFrame.maxX+rawPointer.x-start.x,y:originalFrame.maxY+rawPointer.y-start.y))
+                    object.resize(to:CGRect(x:originalFrame.minX,y:originalFrame.minY,width:max(1,end.x-originalFrame.minX),height:max(1,end.y-originalFrame.minY)))
+                } else {
+                    let orig=originalObject ?? object
+                    let anchor=orig.localToCanvas(CGPoint(x:-orig.frame.width/2,y:-orig.frame.height/2))
+                    let oldCorner=orig.localToCanvas(CGPoint(x:orig.frame.width/2,y:orig.frame.height/2))
+                    let end=aligned(CGPoint(x:oldCorner.x+rawPointer.x-start.x,y:oldCorner.y+rawPointer.y-start.y))
+                    let vx=end.x-anchor.x, vy=end.y-anchor.y, cs=cos(orig.rotation), sn=sin(orig.rotation)
+                    let newW=max(1,vx*cs+vy*sn), newH=max(1,-vx*sn+vy*cs)
+                    let cx=anchor.x+(newW/2)*cs-(newH/2)*sn, cy=anchor.y+(newW/2)*sn+(newH/2)*cs
+                    object.resize(to:CGRect(x:cx-newW/2,y:cy-newH/2,width:newW,height:newH))
+                }
+                model.pending=object
+                let box=object.occupiedBounds, prevSize=model.state.size
+                if ceil(box.maxX) > prevSize.width || ceil(box.maxY) > prevSize.height {
+                    model.state.size=CGSize(width:max(prevSize.width,ceil(box.maxX)),height:max(prevSize.height,ceil(box.maxY)))
+                    model.dirty=true; syncSize(); needsDisplay=true; controller?.rulersChanged()
+                } else {
+                    model.notify(old.union(object.bounds))
+                }
+            case .rotateObject:
+                guard var object=model.pending else { return }
+                let old=object.bounds
+                let currentAngle=atan2(rawPointer.y-rotationCenter.y,rawPointer.x-rotationCenter.x)
+                var angle=initialRotation+(currentAngle-dragStartAngle)
+                if snapping {
+                    let step=CGFloat.pi/12
+                    angle=(angle/step).rounded()*step
+                }
+                object.rotation=angle
+                model.pending=object
+                let box=object.occupiedBounds, prevSize=model.state.size
+                if ceil(box.maxX) > prevSize.width || ceil(box.maxY) > prevSize.height {
+                    model.state.size=CGSize(width:max(prevSize.width,ceil(box.maxX)),height:max(prevSize.height,ceil(box.maxY)))
+                    model.dirty=true; syncSize(); needsDisplay=true; controller?.rulersChanged()
+                } else {
+                    model.notify(old.union(object.bounds))
+                }
             case .select:
                 model.selection=Geometry.bounds([start,p]).intersection(model.state.rect).integral; controller?.crosshairOverlay.updateGuides()
             case .expand:
                 let target=aligned(CGPoint(x:initialCanvas.width+rawPointer.x-start.x,y:initialCanvas.height+rawPointer.y-start.y))
-                let w=originalFrame.width > 0 ? max(1,target.x):initialCanvas.width
-                let h=originalFrame.height > 0 ? max(1,target.y):initialCanvas.height
+                let minSize=model.minimumCanvasSizeForPending()
+                let w=originalFrame.width > 0 ? max(minSize.width,target.x):initialCanvas.width
+                let h=originalFrame.height > 0 ? max(minSize.height,target.y):initialCanvas.height
                 resizePreview=CGSize(width:ceil(w),height:ceil(h)); controller?.crosshairOverlay.updateGuides()
-                controller?.status.stringValue="画布 \(Int(w)) × \(Int(h)) · 松开确认，缩小会裁切所有层"
+                controller?.status.stringValue="画布 \(Int(ceil(w))) × \(Int(ceil(h))) · 松开确认，缩小会裁切所有层"
             case .pixel:
                 // Interpolate mouse samples so a fast drag cannot leave gaps in a pixel stroke.
                 let count=max(1,Int(max(abs(p.x-previous.x),abs(p.y-previous.y))))
@@ -342,11 +467,17 @@ class CanvasView: NSView, NSTextViewDelegate {
         if drag == .draw, controller?.geometryMode == true, model.pending?.tool == .brush, let pending=model.pending {
             model.pending=Geometry.recognize(pending); model.notify(pending.bounds.union(model.pending!.bounds))
         }
+        if drag == .rotateObject, let pending = model.pending, (pending.occupiedBounds.minX < 0 || pending.occupiedBounds.minY < 0) {
+            if let shift = try? model.expandCanvasToFitPending(recordUndo: false), shift != .zero {
+                syncSize(); needsDisplay = true; controller?.rulersChanged()
+            }
+        }
         if drag == .expand {
             if let resizePreview { do { try model.resize(resizePreview) } catch { controller?.show(error) } }
             resizePreview=nil; syncSize(); needsDisplay=true
         }
         drag = .none
+        originalObject = nil
         if finishedDrawing, let pending=model.pending { model.notify(pending.bounds) }
         if finishedPixels { controller?.refreshLayerPanel() }
         controller?.crosshairOverlay.updateGuides()
@@ -367,7 +498,14 @@ class CanvasView: NSView, NSTextViewDelegate {
             guard var object=model.pending else { return }
             let step: CGFloat=event.modifierFlags.contains(.shift) ? CGFloat(controller?.snapStep ?? 10):1
             let d=CGPoint(x:event.keyCode == 123 ? -step:event.keyCode == 124 ? step:0,y:event.keyCode == 126 ? -step:event.keyCode == 125 ? step:0)
-            let old=object.bounds; object.move(by:d); model.pending=object; model.notify(old.union(object.bounds))
+            let old=object.bounds; object.move(by:d); model.pending=object
+            let box=object.occupiedBounds, prevSize=model.state.size
+            if ceil(box.maxX) > prevSize.width || ceil(box.maxY) > prevSize.height {
+                model.state.size=CGSize(width:max(prevSize.width,ceil(box.maxX)),height:max(prevSize.height,ceil(box.maxY)))
+                model.dirty=true; syncSize(); needsDisplay=true; controller?.rulersChanged()
+            } else {
+                model.notify(old.union(object.bounds))
+            }
         default: super.keyDown(with:event)
         }
     }
@@ -404,15 +542,30 @@ class CanvasView: NSView, NSTextViewDelegate {
 }
 
 final class BoardRuler: NSView {
+    static let baseUnit: CGFloat = 10
+    static let labelThreshold: CGFloat = 75
+
+    static func scaleSteps(forZoom zoom: CGFloat) -> (labelStep: CGFloat, snapStep: Int) {
+        let z = max(zoom, 0.01)
+        var labelStep = baseUnit
+        while labelStep * z < labelThreshold {
+            labelStep *= 2
+        }
+        let snap = labelStep >= 80 ? Int(labelStep / 4) : Int(baseUnit)
+        return (labelStep, max(10, snap))
+    }
+
     weak var canvas: CanvasView?
     var vertical = false
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.controlBackgroundColor.setFill(); bounds.fill()
         guard let canvas,let c=NSGraphicsContext.current?.cgContext else { return }
-        let unit=CGFloat(canvas.controller?.snapStep ?? 10)
-        var labelStep=unit
-        while labelStep*canvas.zoom < 55 { labelStep *= 2 }
+        c.saveGState(); defer { c.restoreGState() }
+        c.clip(to:bounds)
+        let steps=Self.scaleSteps(forZoom:canvas.zoom)
+        let unit=CGFloat(steps.snapStep)
+        let labelStep=steps.labelStep
         let first=canvas.convert(CGPoint.zero,from:self), last=canvas.convert(CGPoint(x:bounds.maxX,y:bounds.maxY),from:self)
         let lo=vertical ? first.y:first.x, hi=vertical ? last.y:last.x
         guard hi > lo else { return }

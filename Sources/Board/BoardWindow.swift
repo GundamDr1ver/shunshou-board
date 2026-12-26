@@ -6,23 +6,189 @@ extension NSPasteboard.PasteboardType {
     static let boardText=NSPasteboard.PasteboardType("com.vinasky.simpleboard.text")
 }
 
-final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuItemValidation {
+let toolbarControlHeight: CGFloat = 24
+
+final class ToolSegmentedControl: NSSegmentedControl {
+    var onBrushOptionsRequested: (() -> Void)?
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    func brushSegmentRect() -> CGRect {
+        let x0 = width(forSegment: 0) + 2
+        let w1 = width(forSegment: 1)
+        return CGRect(x: x0, y: 0, width: w1, height: bounds.height)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let previous = selectedSegment
+        let local = convert(event.locationInWindow, from: nil)
+        let brushRect = brushSegmentRect()
+        super.mouseDown(with: event)
+        if selectedSegment == 1, brushRect.insetBy(dx: -4, dy: -4).contains(local) {
+            if previous == 1 || local.x >= brushRect.maxX - 24 {
+                onBrushOptionsRequested?()
+            }
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        if brushSegmentRect().insetBy(dx: -2, dy: -2).contains(local) {
+            selectedSegment = 1
+            if let action { NSApp.sendAction(action, to: target, from: self) }
+            onBrushOptionsRequested?()
+            return
+        }
+        super.rightMouseDown(with: event)
+    }
+}
+
+final class ToolbarButton: NSButton {
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+    override var intrinsicContentSize: NSSize {
+        let f = font ?? .systemFont(ofSize: 12)
+        let textWidth = title.isEmpty ? 0 : ceil((title as NSString).size(withAttributes: [.font: f]).width)
+        let iconWidth: CGFloat = image != nil ? (title.isEmpty ? 14 : 18) : 0
+        return NSSize(width: max(toolbarControlHeight, textWidth + iconWidth + 22), height: toolbarControlHeight)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 6.5, yRadius: 6.5)
+        let fillAlpha: CGFloat = (isHighlighted && isEnabled) ? 0.14 : (isEnabled ? 0.065 : 0.03)
+        NSColor.labelColor.withAlphaComponent(fillAlpha).setFill()
+        path.fill()
+        NSColor.labelColor.withAlphaComponent(isEnabled ? 0.11 : 0.05).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+
+        let f = font ?? .systemFont(ofSize: 12)
+        let fg = isEnabled ? NSColor.labelColor : NSColor.disabledControlTextColor
+        let attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: fg]
+        let textSize = title.isEmpty ? .zero : (title as NSString).size(withAttributes: attrs)
+        let spacing: CGFloat = (image != nil && !title.isEmpty) ? 4 : 0
+        let iconSide: CGFloat = image != nil ? 13 : 0
+        let totalWidth = iconSide + spacing + textSize.width
+        var cursorX = (bounds.width - totalWidth) / 2
+
+        if let img = image {
+            let tinted = img.copy() as? NSImage ?? img
+            let iconRect = CGRect(x: cursorX, y: (bounds.height - iconSide) / 2, width: iconSide, height: iconSide)
+            if tinted.isTemplate, let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium).applying(.init(hierarchicalColor: fg)) as NSImage.SymbolConfiguration?,
+               let configured = img.withSymbolConfiguration(symbolConfig) {
+                configured.draw(in: iconRect)
+            } else {
+                tinted.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: isEnabled ? 0.9 : 0.4, respectFlipped: true, hints: nil)
+            }
+            cursorX += iconSide + spacing
+        }
+        if !title.isEmpty {
+            let textY = (bounds.height - textSize.height) / 2
+            (title as NSString).draw(at: CGPoint(x: cursorX, y: textY), withAttributes: attrs)
+        }
+    }
+}
+
+final class CenteredTextFieldCell: NSTextFieldCell {
+    private func centeredRect(for bounds: NSRect) -> NSRect {
+        let inset = bounds.insetBy(dx: 7, dy: 0)
+        let f = font ?? .systemFont(ofSize: 12)
+        let textHeight = ceil(f.ascender - f.descender + f.leading) + 2
+        let y = inset.minY + floor((inset.height - textHeight) / 2)
+        return NSRect(x: inset.minX, y: max(inset.minY, y), width: max(1, inset.width), height: min(inset.height, textHeight))
+    }
+    override func drawingRect(forBounds rect: NSRect) -> NSRect { centeredRect(for: rect) }
+    override func titleRect(forBounds rect: NSRect) -> NSRect { centeredRect(for: rect) }
+    override func edit(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, event: NSEvent?) {
+        super.edit(withFrame: centeredRect(for: rect), in: controlView, editor: textObj, delegate: delegate, event: event)
+    }
+    override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, start selStart: Int, length selLength: Int) {
+        super.select(withFrame: centeredRect(for: rect), in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+    }
+}
+
+final class ToolbarTextField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { CenteredTextFieldCell.self }
+        set {}
+    }
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    init(text: String) {
+        super.init(frame: .zero)
+        let centered = CenteredTextFieldCell(textCell: text)
+        centered.isEditable = true
+        centered.isSelectable = true
+        centered.isScrollable = true
+        centered.wraps = false
+        centered.usesSingleLineMode = true
+        centered.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        centered.textColor = .labelColor
+        self.cell = centered
+        self.stringValue = text
+        self.isBordered = false
+        self.isBezeled = false
+        self.drawsBackground = false
+        self.focusRingType = .none
+        self.heightAnchor.constraint(equalToConstant: toolbarControlHeight).isActive = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 6.5, yRadius: 6.5)
+        (isEnabled ? NSColor.textBackgroundColor : NSColor.textBackgroundColor.withAlphaComponent(0.5)).setFill()
+        path.fill()
+        let focused = currentEditor() != nil
+        (focused ? NSColor.controlAccentColor : NSColor.labelColor.withAlphaComponent(0.15)).setStroke()
+        path.lineWidth = focused ? 1.5 : 1
+        path.stroke()
+        super.draw(dirtyRect)
+    }
+}
+
+final class ToolbarColorWell: NSColorWell {
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+}
+
+final class ToolbarDivider: NSView {
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+    override var intrinsicContentSize: NSSize { NSSize(width: 17, height: toolbarControlHeight) }
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 17, height: toolbarControlHeight))
+        widthAnchor.constraint(equalToConstant: 17).isActive = true
+        heightAnchor.constraint(equalToConstant: toolbarControlHeight).isActive = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.16).setFill()
+        CGRect(x: floor(bounds.midX), y: (bounds.height - 16) / 2, width: 1, height: 16).fill()
+    }
+}
+
+final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate, NSMenuItemValidation {
     let model=BoardModel()
     lazy var canvas=CanvasView(model:model)
     let scroll=NSScrollView()
     let crosshairOverlay=CrosshairOverlay(frame:.zero)
     let table=NSTableView()
     let status=NSTextField(labelWithString:"")
+    let crosshairHint=NSTextField(labelWithString:"")
     let topRuler=BoardRuler(), rightRuler=BoardRuler()
-    let toolControl=NSSegmentedControl()
-    let foreground=NSColorWell()
+    let toolControl=ToolSegmentedControl()
+    let foreground=ToolbarColorWell()
     let background=NSColorWell()
     let opacity=NSSlider(value:1,minValue:0,maxValue:1,target:nil,action:nil)
     let backgroundAlpha=NSSlider(value:0,minValue:0,maxValue:1,target:nil,action:nil)
-    let geometry=NSButton(checkboxWithTitle:"画笔几何模式",target:nil,action:nil)
+    let geometry=NSButton(checkboxWithTitle:"识别图形",target:nil,action:nil)
+    private var brushPopover: NSPopover?
     let fill=NSButton(checkboxWithTitle:"填充",target:nil,action:nil)
-    let crosshairButton=NSButton(checkboxWithTitle:"十字线（⌘R 开启，⇧⌘R 停止移动）",target:nil,action:nil)
     let colorHistory: ColorHistory
+    let recentHistory: RecentHistory
+    let recentMenu=NSMenu(title:"最近打开")
+    let syncSystemRecents: Bool
+    var missingRecentFileHandler: ((URL, String) -> Void)?
     let historyRow=NSStackView()
     var selectedLayerIDs: Set<UUID>=[]
     lazy var addLayerButton=button("新建",#selector(addLayer),symbol:"plus")
@@ -30,10 +196,11 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     lazy var duplicateLayerButton=button("复制",#selector(duplicateLayer))
     lazy var renameLayerButton=button("重命名图层",#selector(renameLayer))
     lazy var mergeLayerButton=button("合并↓",#selector(mergeLayer))
-    let widthField=NSTextField(string:"4")
-    let fontSizeField=NSTextField(string:"28")
-    let snapField=NSTextField(string:"10")
-    let objectWidth=NSTextField(string:""), objectHeight=NSTextField(string:"")
+    lazy var scaleObjectDownButton=toolbarButton("−",#selector(scaleObjectDown))
+    lazy var scaleObjectUpButton=toolbarButton("+",#selector(scaleObjectUp))
+    let widthField=ToolbarTextField(text:"4")
+    let fontSizeField=ToolbarTextField(text:"28")
+    let objectWidth=ToolbarTextField(text:""), objectHeight=ToolbarTextField(text:"")
     var fontName="Helvetica"
     var projectURL: URL?
     var busy=false
@@ -65,16 +232,23 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     var fontSize: CGFloat { CGFloat(max(1,min(2000,fontSizeField.doubleValue))) }
     var geometryMode: Bool { geometry.state == .on }
     var filled: Bool { fill.state == .on }
-    var snapStep: Int { max(1,Int(snapField.currentEditor()?.string ?? snapField.stringValue) ?? 1) }
+    var snapStep: Int { BoardRuler.scaleSteps(forZoom:canvas.zoom).snapStep }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, syncSystemRecents: Bool? = nil) {
         colorHistory=ColorHistory(defaults:defaults)
+        recentHistory=RecentHistory(defaults:defaults)
+        self.syncSystemRecents=syncSystemRecents ?? (defaults === UserDefaults.standard)
         let window=NSWindow(contentRect:CGRect(x:0,y:0,width:1320,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window); window.delegate=self; window.minSize=CGSize(width:1180,height:640); window.title="顺手画板"; window.acceptsMouseMovedEvents=true; window.center()
         canvas.controller=self
+        recentMenu.delegate=self
         model.syncPending={ [weak self] in self?.canvas.syncPendingTextFromEditor() }
         model.willBake={ [weak self] in self?.canvas.endTextEditing() }
-        buildUI(); model.changed={ [weak self] region in self?.refresh(region) }; refresh(nil)
+        buildUI(); rebuildRecentMenu()
+        if self.syncSystemRecents, NSDocumentController.shared.recentDocumentURLs.isEmpty, !recentHistory.urls.isEmpty {
+            resyncSystemRecents()
+        }
+        model.changed={ [weak self] region in self?.refresh(region) }; refresh(nil)
         window.makeFirstResponder(canvas)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -83,6 +257,37 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         let b=NSButton(title:title,target:self,action:action); b.bezelStyle = .rounded
         if let symbol { b.image=NSImage(systemSymbolName:symbol,accessibilityDescription:title); b.imagePosition = .imageLeading }
         b.toolTip=title; return b
+    }
+    private func toolbarButton(_ title: String, _ action: Selector, symbol: String? = nil) -> ToolbarButton {
+        let b=ToolbarButton(frame:.zero)
+        b.title=title; b.target=self; b.action=action; b.isBordered=false
+        b.font = .systemFont(ofSize:12,weight:.regular)
+        if let symbol { b.image=NSImage(systemSymbolName:symbol,accessibilityDescription:title); b.imagePosition = .imageLeading }
+        b.heightAnchor.constraint(equalToConstant:toolbarControlHeight).isActive=true
+        b.toolTip=title; return b
+    }
+    private func toggleBrushPopover() {
+        if let brushPopover, brushPopover.isShown {
+            brushPopover.close()
+            return
+        }
+        let popup = NSPopover()
+        popup.behavior = .transient
+        let vc = NSViewController()
+        let box = NSView(frame: CGRect(x: 0, y: 0, width: 112, height: 36))
+        geometry.removeFromSuperview()
+        geometry.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(geometry)
+        NSLayoutConstraint.activate([
+            geometry.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            geometry.trailingAnchor.constraint(lessThanOrEqualTo: box.trailingAnchor, constant: -12),
+            geometry.centerYAnchor.constraint(equalTo: box.centerYAnchor)
+        ])
+        vc.view = box
+        popup.contentSize = box.frame.size
+        popup.contentViewController = vc
+        brushPopover = popup
+        popup.show(relativeTo: toolControl.brushSegmentRect(), of: toolControl, preferredEdge: .maxY)
     }
     private func row(_ items: [NSView], spacing: CGFloat=8) -> NSStackView {
         let stack=NSStackView(views:items); stack.orientation = .horizontal; stack.alignment = .centerY; stack.spacing=spacing; return stack
@@ -94,55 +299,86 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         root.translatesAutoresizingMaskIntoConstraints=false; content.addSubview(root)
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:content.leadingAnchor),root.trailingAnchor.constraint(equalTo:content.trailingAnchor),root.topAnchor.constraint(equalTo:content.topAnchor),root.bottomAnchor.constraint(equalTo:content.bottomAnchor)])
 
-        toolControl.segmentCount=Tool.allCases.count; toolControl.trackingMode = .selectOne; toolControl.segmentStyle = .rounded
+        toolControl.segmentCount=Tool.allCases.count; toolControl.trackingMode = .selectOne; toolControl.segmentStyle = .rounded; toolControl.controlSize = .regular
         for (i,tool) in Tool.allCases.enumerated() {
             toolControl.setImage(NSImage(systemSymbolName:tool.symbol,accessibilityDescription:tool.title),forSegment:i)
-            toolControl.setLabel(tool.title,forSegment:i); toolControl.setWidth(69,forSegment:i); toolControl.setToolTip(tool.title,forSegment:i)
+            let label = tool == .brush ? "画笔 ▾" : tool.title
+            let segWidth: CGFloat = tool == .brush ? 82 : 69
+            toolControl.setLabel(label,forSegment:i); toolControl.setWidth(segWidth,forSegment:i)
+            toolControl.setToolTip(tool == .brush ? "画笔（点击箭头展开识别图形选项）" : tool.title,forSegment:i)
         }
         toolControl.selectedSegment=1; toolControl.target=self; toolControl.action=#selector(toolChanged)
+        toolControl.onBrushOptionsRequested={ [weak self] in self?.toggleBrushPopover() }
         geometry.target=self; geometry.action=#selector(settingsChanged)
-        let tools=row([toolControl,geometry]); tools.edgeInsets=NSEdgeInsets(top:0,left:12,bottom:0,right:12)
+        let tools=row([toolControl]); tools.edgeInsets=NSEdgeInsets(top:0,left:12,bottom:0,right:12)
         root.addArrangedSubview(tools)
 
         foreground.color=RGBA.black.ns; foreground.supportsAlpha=true; foreground.target=self; foreground.action=#selector(settingsChanged)
+        foreground.heightAnchor.constraint(equalToConstant:toolbarControlHeight).isActive=true
         foreground.setAccessibilityLabel("前景颜色"); foreground.toolTip="绘制颜色；颜色面板支持系统取色"
         fill.target=self; fill.action=#selector(settingsChanged)
-        for field in [widthField,fontSizeField,snapField,objectWidth,objectHeight] { field.target=self; field.action=#selector(settingsChanged); field.delegate=self }
-        widthField.toolTip="笔宽（图像像素）"; fontSizeField.toolTip="字号"; snapField.toolTip="按住 Shift 吸附到大刻度，间距以图像像素为单位"
-        widthField.setAccessibilityLabel("画笔宽度"); fontSizeField.setAccessibilityLabel("文字字号"); snapField.setAccessibilityLabel("吸附像素间距")
+        for field in [widthField,fontSizeField,objectWidth,objectHeight] { field.target=self; field.action=#selector(settingsChanged); field.delegate=self }
+        widthField.toolTip="笔宽（图像像素）"; fontSizeField.toolTip="字号"
+        widthField.setAccessibilityLabel("画笔宽度"); fontSizeField.setAccessibilityLabel("文字字号")
         objectWidth.setAccessibilityLabel("当前对象宽度"); objectHeight.setAccessibilityLabel("当前对象高度")
+        scaleObjectDownButton.toolTip="对象宽高缩小 10%"; scaleObjectUpButton.toolTip="对象宽高放大 10%"
+        scaleObjectDownButton.setAccessibilityLabel("缩小对象尺寸"); scaleObjectUpButton.setAccessibilityLabel("放大对象尺寸")
         historyRow.orientation = .horizontal; historyRow.spacing=4; refreshColorHistory()
-        let settings=row([NSTextField(labelWithString:"笔宽"),fixed(widthField,width:44),fill,button("字体",#selector(chooseFont)),fixed(fontSizeField,width:44),NSTextField(labelWithString:"⇧吸附"),fixed(snapField,width:44),NSTextField(labelWithString:"px"),button("取色",#selector(sampleColor),symbol:"eyedropper"),NSTextField(labelWithString:"颜色"),fixed(foreground,width:42),historyRow])
+        let settings=row([
+            NSTextField(labelWithString:"笔宽"),fixed(widthField,width:48),fill,
+            ToolbarDivider(),toolbarButton("字体",#selector(chooseFont)),fixed(fontSizeField,width:48),
+            toolbarButton("取色",#selector(sampleColor),symbol:"eyedropper"),NSTextField(labelWithString:"颜色"),fixed(foreground,width:44),historyRow
+        ])
         settings.edgeInsets=NSEdgeInsets(top:0,left:12,bottom:0,right:12); root.addArrangedSubview(settings)
 
-        crosshairButton.target=self; crosshairButton.action=#selector(toggleCrosshair)
-        let operations=row([button("撤销",#selector(undo(_:)),symbol:"arrow.uturn.backward"),button("重做",#selector(redo(_:)),symbol:"arrow.uturn.forward"),button("确认 ↩",#selector(confirmObject)),button("取消 Esc",#selector(cancelObject)),button("裁剪选区",#selector(cropSelection)),crosshairButton,button("−",#selector(zoomOut)),button("适合窗口",#selector(fitCanvas)),button("+",#selector(zoomIn)),NSTextField(labelWithString:"对象 W/H"),fixed(objectWidth,width:52),fixed(objectHeight,width:52)])
+        let operations=row([
+            toolbarButton("撤销",#selector(undo(_:)),symbol:"arrow.uturn.backward"),
+            toolbarButton("重做",#selector(redo(_:)),symbol:"arrow.uturn.forward"),
+            toolbarButton("确认 ↩",#selector(confirmObject)),
+            toolbarButton("取消 Esc",#selector(cancelObject)),
+            toolbarButton("裁剪选区",#selector(cropSelection)),
+            toolbarButton("−",#selector(zoomOut)),
+            toolbarButton("适合窗口",#selector(fitCanvas)),
+            toolbarButton("+",#selector(zoomIn)),
+            ToolbarDivider(),
+            NSTextField(labelWithString:"对象 W/H"),
+            fixed(scaleObjectDownButton,width:28),
+            fixed(objectWidth,width:56),
+            fixed(objectHeight,width:56),
+            fixed(scaleObjectUpButton,width:28)
+        ])
         operations.edgeInsets=NSEdgeInsets(top:0,left:12,bottom:0,right:12); root.addArrangedSubview(operations)
-        for line in [tools,settings,operations] { line.heightAnchor.constraint(equalToConstant:28).isActive=true }
-        toolControl.heightAnchor.constraint(equalToConstant:28).isActive=true
-        operations.arrangedSubviews.first?.heightAnchor.constraint(equalToConstant:28).isActive=true
+        for line in [tools,settings,operations] { line.heightAnchor.constraint(equalToConstant:toolbarControlHeight).isActive=true }
+        toolControl.heightAnchor.constraint(equalToConstant:toolbarControlHeight).isActive=true
         root.setCustomSpacing(8,after:tools); root.setCustomSpacing(8,after:settings); root.setCustomSpacing(12,after:operations)
         root.addArrangedSubview(separator())
 
         scroll.documentView=canvas; scroll.hasVerticalScroller=true; scroll.hasHorizontalScroller=true; scroll.allowsMagnification=true; scroll.minMagnification=0.05; scroll.maxMagnification=64
         scroll.backgroundColor = .underPageBackgroundColor; scroll.drawsBackground=true; scroll.contentView.postsBoundsChangedNotifications=true
         topRuler.canvas=canvas; rightRuler.canvas=canvas; rightRuler.vertical=true; crosshairOverlay.canvas=canvas
+        topRuler.clipsToBounds=true; rightRuler.clipsToBounds=true
         let drawing=NSView(); drawing.translatesAutoresizingMaskIntoConstraints=false
-        for view in [scroll,topRuler,rightRuler,crosshairOverlay] { view.translatesAutoresizingMaskIntoConstraints=false; drawing.addSubview(view) }
+        status.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular); status.textColor = .secondaryLabelColor
+        status.lineBreakMode = .byTruncatingTail; status.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        crosshairHint.font = .systemFont(ofSize:11,weight:.regular); crosshairHint.textColor = .secondaryLabelColor
+        crosshairHint.alignment = .right; crosshairHint.setContentCompressionResistancePriority(.required,for:.horizontal)
+        let bottomSpacer=NSView(); bottomSpacer.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        let bottom=row([status,bottomSpacer,crosshairHint]); bottom.edgeInsets=NSEdgeInsets(top:6,left:12,bottom:6,right:8)
+        for view in [scroll,topRuler,rightRuler,crosshairOverlay,bottom] { view.translatesAutoresizingMaskIntoConstraints=false; drawing.addSubview(view) }
         rulerHeight=topRuler.heightAnchor.constraint(equalToConstant:24); rulerWidth=rightRuler.widthAnchor.constraint(equalToConstant:46)
         NSLayoutConstraint.activate([
             topRuler.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),topRuler.topAnchor.constraint(equalTo:drawing.topAnchor),topRuler.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),rulerHeight!,
-            scroll.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),scroll.topAnchor.constraint(equalTo:topRuler.bottomAnchor),scroll.bottomAnchor.constraint(equalTo:drawing.bottomAnchor),scroll.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),
+            scroll.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),scroll.topAnchor.constraint(equalTo:topRuler.bottomAnchor),scroll.bottomAnchor.constraint(equalTo:bottom.topAnchor),scroll.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),
             crosshairOverlay.leadingAnchor.constraint(equalTo:scroll.leadingAnchor),crosshairOverlay.topAnchor.constraint(equalTo:scroll.topAnchor),crosshairOverlay.trailingAnchor.constraint(equalTo:scroll.trailingAnchor),crosshairOverlay.bottomAnchor.constraint(equalTo:scroll.bottomAnchor),
-            rightRuler.topAnchor.constraint(equalTo:scroll.topAnchor),rightRuler.trailingAnchor.constraint(equalTo:drawing.trailingAnchor),rightRuler.bottomAnchor.constraint(equalTo:drawing.bottomAnchor),rulerWidth!])
+            rightRuler.topAnchor.constraint(equalTo:scroll.topAnchor),rightRuler.trailingAnchor.constraint(equalTo:drawing.trailingAnchor),rightRuler.bottomAnchor.constraint(equalTo:bottom.topAnchor),rulerWidth!,
+            bottom.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),bottom.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),bottom.bottomAnchor.constraint(equalTo:drawing.bottomAnchor)])
 
         let sidebar=buildSidebar()
         let split=NSSplitView(); split.isVertical=true; split.dividerStyle = .thin; split.addArrangedSubview(drawing); split.addArrangedSubview(sidebar)
         sidebar.widthAnchor.constraint(greaterThanOrEqualToConstant:240).isActive=true; sidebar.widthAnchor.constraint(lessThanOrEqualToConstant:300).isActive=true
         split.setHoldingPriority(.defaultLow,forSubviewAt:0); split.setHoldingPriority(.defaultHigh,forSubviewAt:1)
         root.addArrangedSubview(split); split.widthAnchor.constraint(equalTo:root.widthAnchor).isActive=true; split.setContentHuggingPriority(.defaultLow,for:.vertical)
-        status.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular); status.textColor = .secondaryLabelColor
-        let bottom=row([status]); bottom.edgeInsets=NSEdgeInsets(top:7,left:12,bottom:7,right:12); root.addArrangedSubview(bottom)
+        updateCrosshairHint()
         scrollObserver=NotificationCenter.default.addObserver(forName:NSView.boundsDidChangeNotification,object:scroll.contentView,queue:.main) { [weak self] _ in self?.rulersChanged() }
         magnificationObserver=NotificationCenter.default.addObserver(forName:NSScrollView.didEndLiveMagnifyNotification,object:scroll,queue:.main) { [weak self] _ in self?.rulersChanged() }
     }
@@ -243,9 +479,18 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         else {
             canvas.needsDisplay=true; refreshLayerPanel()
         }
-        if let object=model.pending { objectWidth.stringValue="\(Int(object.frame.width))"; objectHeight.stringValue="\(Int(object.frame.height))" }
-        else { objectWidth.stringValue=""; objectHeight.stringValue="" }
+        if let object=model.pending {
+            objectWidth.stringValue="\(Int(object.frame.width.rounded()))"
+            objectHeight.stringValue="\(Int(object.frame.height.rounded()))"
+            scaleObjectDownButton.isEnabled=true
+            scaleObjectUpButton.isEnabled=true
+        } else {
+            objectWidth.stringValue=""; objectHeight.stringValue=""
+            scaleObjectDownButton.isEnabled=false
+            scaleObjectUpButton.isEnabled=false
+        }
         window?.isDocumentEdited=hasUnsavedChanges
+        window?.representedURL=projectURL
         window?.title="\(projectURL?.deletingPathExtension().lastPathComponent ?? "未命名") — 顺手画板"
         if region == nil { rulersChanged() }
         else { crosshairOverlay.updateGuides(); updateStatus(); scheduleLayerRefresh() }
@@ -270,21 +515,74 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         guard !layerRefreshPending else { return }; layerRefreshPending=true
         DispatchQueue.main.async { [weak self] in guard let self else { return }; self.layerRefreshPending=false; self.refreshLayerPanel() }
     }
-    func rulersChanged() { topRuler.needsDisplay=true; rightRuler.needsDisplay=true; crosshairOverlay.update(); crosshairOverlay.updateGuides(); updateStatus() }
+    func rulersChanged() {
+        canvas.snapSpacingChanged()
+        topRuler.needsDisplay=true; rightRuler.needsDisplay=true
+        crosshairOverlay.update(); crosshairOverlay.updateGuides(); updateStatus()
+    }
+    func updateCrosshairHint() {
+        let regular=NSFont.systemFont(ofSize:11,weight:.regular)
+        let keyFont=NSFont.systemFont(ofSize:11,weight:.medium)
+        let baseColor=NSColor.secondaryLabelColor
+        let keyColor=NSColor.labelColor.withAlphaComponent(0.78)
+        let result=NSMutableAttributedString()
+        func appendKey(_ s: String) {
+            result.append(NSAttributedString(string:s,attributes:[.font:keyFont,.foregroundColor:keyColor]))
+        }
+        func appendText(_ s: String) {
+            result.append(NSAttributedString(string:s,attributes:[.font:regular,.foregroundColor:baseColor]))
+        }
+        if canvas.crosshair {
+            appendKey("⌘R")
+            appendText(" 关闭十字线 · 按住 ")
+            appendKey("⇧")
+            appendText(" 移动 · ")
+            appendKey("⇧⌘R")
+            appendText(" 锁定 · ")
+        } else {
+            appendKey("⌘R")
+            appendText(" 开启十字线 · ")
+        }
+        if !canvas.snapping { appendKey("⇧") }
+        appendText("吸附 \(snapStep) px")
+        if crosshairHint.attributedStringValue != result {
+            crosshairHint.attributedStringValue=result
+        }
+    }
     func updateStatus() {
         let s=model.state.size,p=canvas.pointer
         let selection=model.selection.map { " · 选区 \(Int($0.width))×\(Int($0.height))" } ?? ""
-        let snap=" · \(canvas.snapping ? "":"⇧")吸附 \(snapStep) px"
-        let text="\(Int(s.width)) × \(Int(s.height)) px · \(model.state.layers.count) 层 · \(Int(canvas.zoom*100))%\(canvas.pixelEditing ? " · 像素网格/编辑":"") · x \(Int(p.x)) y \(Int(p.y))\(selection)\(snap)\(busy ? " · 正在处理文件…":"")"
+        let text="\(Int(s.width)) × \(Int(s.height)) px · \(model.state.layers.count) 层 · \(Int(canvas.zoom*100))%\(canvas.pixelEditing ? " · 像素网格/编辑":"") · x \(Int(p.x)) y \(Int(p.y))\(selection)\(busy ? " · 正在处理文件…":"")"
         if status.stringValue != text { status.stringValue=text }
+        updateCrosshairHint()
     }
     func show(_ error: Error) { let alert=NSAlert(error:error); if let window { alert.beginSheetModal(for:window) }; status.stringValue=error.localizedDescription }
     func perform(_ body: () throws -> Void) { guard !busy else { NSSound.beep(); return }; do { try body() } catch { show(error) } }
     @objc func toolChanged() {
         window?.makeFirstResponder(canvas)
     }
+    @objc func scaleObjectDown() { scalePendingObject(by:0.9) }
+    @objc func scaleObjectUp() { scalePendingObject(by:1.1) }
+    private func scalePendingObject(by factor: CGFloat) {
+        guard !busy else { return }
+        canvas.syncPendingTextFromEditor()
+        guard var object=model.pending else { return }
+        let old=object.bounds
+        object.scaleProportionally(by:factor)
+        if object.tool == .text {
+            fontSizeField.doubleValue=Double((object.fontSize*10).rounded()/10)
+        }
+        model.pending=object
+        if canvas.isEditingText { canvas.syncTextEditorStyle() }
+        let prevSize=model.state.size
+        _ = try? model.expandCanvasToFitPending(recordUndo:false)
+        if model.state.size != prevSize {
+            canvas.syncSize(); canvas.needsDisplay=true; rulersChanged()
+        } else {
+            model.notify(old.union(object.bounds))
+        }
+    }
     @objc func settingsChanged(_ sender: Any?) {
-        if (sender as? NSTextField) === snapField { canvas.snapSpacingChanged(); rulersChanged(); return }
         if let well=sender as? NSColorWell { rememberColor(RGBA(well.color)) }
         canvas.syncPendingTextFromEditor()
         guard var object=model.pending else { return }
@@ -304,18 +602,24 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         } else if (sender as? NSTextField) === fontSizeField || sender is NSFontManager {
             if object.tool == .text {
                 object.fontName=fontName; object.fontSize=fontSize
-                object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+                object.fitText(maxWidth:max(240,model.state.size.width-object.frame.minX))
             }
         } else {
             object.color=color; object.lineWidth=lineWidth; object.filled=filled
             if object.tool == .text {
                 object.fontName=fontName; object.fontSize=fontSize
-                object.fitText(maxWidth:model.state.size.width-object.frame.minX)
+                object.fitText(maxWidth:max(240,model.state.size.width-object.frame.minX))
             }
         }
         model.pending=object
         if canvas.isEditingText { canvas.syncTextEditorStyle() }
-        model.notify(old.union(object.bounds))
+        let prevSize=model.state.size
+        _ = try? model.expandCanvasToFitPending(recordUndo:false)
+        if model.state.size != prevSize {
+            canvas.syncSize(); canvas.needsDisplay=true; rulersChanged()
+        } else {
+            model.notify(old.union(object.bounds))
+        }
     }
     func rememberCurrentColor() { rememberColor(color) }
     private func rememberColor(_ color: RGBA) { if colorHistory.record(color) { refreshColorHistory() } }
@@ -353,8 +657,8 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         return false
     }
     @objc func cropSelection() { perform { try model.crop() } }
-    @objc func toggleCrosshair() { canvas.crosshair.toggle(); crosshairButton.state=canvas.crosshair ? .on:.off; crosshairOverlay.update() }
-    @objc func freezeCrosshair() { canvas.trackingCrosshair.toggle(); if !canvas.trackingCrosshair { canvas.frozenPoint=canvas.pointer }; crosshairOverlay.update() }
+    @objc func toggleCrosshair() { canvas.crosshair.toggle(); crosshairOverlay.update(); updateCrosshairHint() }
+    @objc func freezeCrosshair() { canvas.trackingCrosshair.toggle(); if !canvas.trackingCrosshair { canvas.frozenPoint=canvas.pointer }; crosshairOverlay.update(); updateCrosshairHint() }
     @objc func toggleRulers() { topRuler.isHidden.toggle(); rightRuler.isHidden=topRuler.isHidden; rulerHeight?.constant=topRuler.isHidden ? 0:24; rulerWidth?.constant=topRuler.isHidden ? 0:46 }
     @objc func zoomIn() { scroll.setMagnification(min(64,canvas.zoom*1.5),centeredAt:canvas.pointer); canvas.needsDisplay=true; rulersChanged() }
     @objc func zoomOut() { scroll.setMagnification(max(0.05,canvas.zoom/1.5),centeredAt:canvas.pointer); canvas.needsDisplay=true; rulersChanged() }
@@ -399,7 +703,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
             canvas.syncPendingTextFromEditor()
             let pasteboard=self.pasteboard
             if model.selection == nil, let object=model.pending, object.tool == .text {
-                let box=CopiedTextBox(text:object.text,fontName:object.fontName,fontSize:object.fontSize,color:object.color,frame:object.frame,lineWidth:object.lineWidth,cutouts:object.cutouts,customWidth:object.customWidth)
+                let box=CopiedTextBox(text:object.text,fontName:object.fontName,fontSize:object.fontSize,color:object.color,frame:object.frame,lineWidth:object.lineWidth,cutouts:object.cutouts,customWidth:object.customWidth,rotation:object.rotation,flippedX:object.flippedX,flippedY:object.flippedY)
                 let boxData=try JSONEncoder().encode(box)
                 let pngData=object.text.isEmpty ? nil : try imageData(object.renderedImage())
                 if cut { _=try model.cut(currentOnly:currentOnly) }
@@ -447,7 +751,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
             }
             if let image=NSImage(pasteboard:pasteboard), let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil) {
                 let origin=model.selection?.origin ?? (storedPasteChange == pasteboard.changeCount ? storedPasteOrigin:nil) ?? (model.state.rect.contains(canvas.pointer) ? canvas.pointer:.zero)
-                try insert(cg,layerID:model.state.activeID,at:origin)
+                try insert(cg,layerID:model.state.activeID,at:origin,fromPaste:true)
                 return
             }
             if let text=pasteboard.string(forType:.string), !text.isEmpty {
@@ -466,15 +770,44 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         _=try model.editable(layerID); try model.bake(); selectedLayerIDs=[layerID]; model.state.activeID=layerID
         model.selection=nil
         let shiftedCutouts=box.cutouts.map { $0.offsetBy(dx:point.x-box.frame.minX,dy:point.y-box.frame.minY) }
-        var object=EditableObject(tool:.text,frame:CGRect(origin:point,size:box.frame.size),color:box.color,lineWidth:box.lineWidth,text:box.text,fontName:box.fontName,fontSize:box.fontSize,layerID:layerID,cutouts:shiftedCutouts,customWidth:box.customWidth)
-        object.fitText(maxWidth:model.state.size.width-point.x)
+        var object=EditableObject(tool:.text,frame:CGRect(origin:point,size:box.frame.size),color:box.color,lineWidth:box.lineWidth,text:box.text,fontName:box.fontName,fontSize:box.fontSize,layerID:layerID,cutouts:shiftedCutouts,customWidth:box.customWidth,rotation:box.rotation,flippedX:box.flippedX,flippedY:box.flippedY)
+        object.fitText(maxWidth:max(240,model.state.size.width-point.x))
         model.startObject(object)
+        _ = try? model.expandCanvasToFitPending(recordUndo:false)
+        canvas.syncSize()
         window?.makeFirstResponder(canvas)
     }
-    private func insert(_ image: CGImage, layerID: UUID,at point: CGPoint) throws {
+    func centerViewport(on point: CGPoint) {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        canvas.syncSize()
+        let clip=scroll.contentView
+        let visibleSize=clip.bounds.size
+        guard visibleSize.width > 0, visibleSize.height > 0 else { return }
+        let targetOrigin=CGPoint(x:point.x-visibleSize.width/2,y:point.y-visibleSize.height/2)
+        let constrained=clip.constrainBoundsRect(CGRect(origin:targetOrigin,size:visibleSize)).origin
+        clip.scroll(to:constrained)
+        scroll.reflectScrolledClipView(clip)
+        rulersChanged()
+    }
+    private func insert(_ image: CGImage, layerID: UUID,at point: CGPoint,fromPaste: Bool = false) throws {
         _=try model.editable(layerID); try model.bake(); selectedLayerIDs=[layerID]; model.state.activeID=layerID
+        let hadSelection = model.selection != nil
         model.selection=nil
-        model.startObject(EditableObject(tool:.select,frame:CGRect(origin:point,size:CGSize(width:image.width,height:image.height)),color:color,lineWidth:lineWidth,image:image,layerID:layerID))
+        let imgW=CGFloat(image.width), imgH=CGFloat(image.height)
+        var targetPoint=point
+        let exceedsCanvas = imgW > model.state.size.width || imgH > model.state.size.height
+        if fromPaste && exceedsCanvas {
+            let expanded=CGSize(width:max(model.state.size.width,imgW+100),height:max(model.state.size.height,imgH+100))
+            try model.resize(expanded)
+            canvas.syncSize()
+            if !hadSelection {
+                targetPoint=CGPoint(x:floor((model.state.size.width-imgW)/2),y:floor((model.state.size.height-imgH)/2))
+            }
+        }
+        model.startObject(EditableObject(tool:.select,frame:CGRect(origin:targetPoint,size:CGSize(width:imgW,height:imgH)),color:color,lineWidth:lineWidth,image:image,layerID:layerID))
+        if fromPaste && exceedsCanvas {
+            centerViewport(on:CGPoint(x:targetPoint.x+imgW/2,y:targetPoint.y+imgH/2))
+        }
         window?.makeFirstResponder(canvas)
     }
     func receiveDrop(_ pasteboard: NSPasteboard,layerID: UUID,point: CGPoint) -> Bool {
@@ -496,6 +829,98 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         perform { let image=try readImage(url); if answer == .alertSecondButtonReturn { try model.addLayer() }; try insert(image,layerID:model.state.activeID,at:.zero) }
     }
 
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === recentMenu { rebuildRecentMenu() }
+    }
+    func rebuildRecentMenu() {
+        recentMenu.removeAllItems()
+        if recentHistory.urls.isEmpty {
+            let empty=NSMenuItem(title:"无最近打开的文件",action:nil,keyEquivalent:"")
+            empty.isEnabled=false
+            recentMenu.addItem(empty)
+        } else {
+            var counts: [String:Int]=[:]
+            for url in recentHistory.urls { counts[url.lastPathComponent,default:0] += 1 }
+            for url in recentHistory.urls {
+                let name=url.lastPathComponent
+                let parent=url.deletingLastPathComponent().lastPathComponent
+                let title=(counts[name] ?? 0) > 1 && !parent.isEmpty ? "\(name) — \(parent)" : name
+                let item=NSMenuItem(title:title,action:#selector(openRecentMenuItem(_:)),keyEquivalent:"")
+                item.target=self
+                item.representedObject=url
+                item.toolTip=url.path
+                let icon: NSImage
+                if FileManager.default.fileExists(atPath:url.path) {
+                    icon=NSWorkspace.shared.icon(forFile:url.path)
+                } else {
+                    icon=NSWorkspace.shared.icon(for:url.pathExtension.lowercased() == "sboard" ? .simpleBoard : .data)
+                }
+                icon.size=CGSize(width:16,height:16)
+                item.image=icon
+                recentMenu.addItem(item)
+            }
+        }
+        recentMenu.addItem(.separator())
+        let clear=NSMenuItem(title:"清除最近打开记录",action:#selector(clearRecentDocuments(_:)),keyEquivalent:"")
+        clear.target=self
+        recentMenu.addItem(clear)
+    }
+    func recordRecentFile(_ url: URL) {
+        let normalized=url.standardizedFileURL
+        recentHistory.record(normalized)
+        rebuildRecentMenu()
+        if syncSystemRecents {
+            NSDocumentController.shared.noteNewRecentDocumentURL(normalized)
+        }
+    }
+    @discardableResult
+    func removeRecentFile(_ url: URL) -> Bool {
+        let changed=recentHistory.remove(url)
+        rebuildRecentMenu()
+        if changed && syncSystemRecents {
+            resyncSystemRecents()
+        }
+        return changed
+    }
+    private func resyncSystemRecents() {
+        NSDocumentController.shared.clearRecentDocuments(nil)
+        for url in recentHistory.urls.reversed() where FileManager.default.fileExists(atPath:url.path) {
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        }
+    }
+    @objc func clearRecentDocuments(_ sender: Any?) {
+        recentHistory.clear()
+        rebuildRecentMenu()
+        if syncSystemRecents {
+            NSDocumentController.shared.clearRecentDocuments(nil)
+        }
+    }
+    @objc func openRecentMenuItem(_ sender: NSMenuItem) {
+        guard let url=sender.representedObject as? URL else { return }
+        openRecent(url)
+    }
+    func openRecent(_ url: URL) {
+        open(url,fromRecent:true)
+    }
+    private func presentMissingRecentFileAlert(url: URL, message: String) {
+        status.stringValue=message
+        if let missingRecentFileHandler {
+            missingRecentFileHandler(url,message)
+            return
+        }
+        let alert=NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText="文件不存在"
+        alert.informativeText=message
+        alert.addButton(withTitle:"好")
+        if let window {
+            if !window.isVisible { window.makeKeyAndOrderFront(nil) }
+            alert.beginSheetModal(for:window)
+        } else {
+            alert.runModal()
+        }
+    }
+
     @objc func newDocument() {
         guard allowDiscard(afterSaving:{ [weak self] in self?.newDocument() }) else { return }
         projectURL=nil; thumbnailCache=[:]; model.reset(); scroll.magnification=1
@@ -504,13 +929,23 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         let panel=NSOpenPanel(); panel.allowedContentTypes=[.simpleBoard,.image]; panel.treatsFilePackagesAsDirectories=false
         if panel.runModal() == .OK, let url=panel.url { open(url) }
     }
-    func open(_ url: URL) {
-        guard !busy, allowDiscard(afterSaving:{ [weak self] in self?.open(url) }) else { return }
+    func open(_ url: URL, fromRecent: Bool = false) {
+        guard !busy else { return }
+        let targetURL=url.standardizedFileURL
+        guard FileManager.default.fileExists(atPath:targetURL.path) else {
+            let removed=removeRecentFile(targetURL)
+            let message=(fromRecent || removed)
+                ? "找不到文件“\(targetURL.lastPathComponent)”，已从最近打开记录中删除。"
+                : "找不到文件“\(targetURL.lastPathComponent)”。"
+            presentMissingRecentFileAlert(url:targetURL,message:message)
+            return
+        }
+        guard allowDiscard(afterSaving:{ [weak self] in self?.open(targetURL,fromRecent:fromRecent) }) else { return }
         busy=true; updateStatus()
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
             let result=Result { () -> (BoardState,URL?) in
-                if url.pathExtension.lowercased() == "sboard" { return (try ProjectFile.load(url),url) }
-                let image=try readImage(url); var state=BoardState(); state.size=CGSize(width:image.width,height:image.height)
+                if targetURL.pathExtension.lowercased() == "sboard" { return (try ProjectFile.load(targetURL),targetURL) }
+                let image=try readImage(targetURL); var state=BoardState(); state.size=CGSize(width:image.width,height:image.height)
                 let object=EditableObject(tool:.select,frame:state.rect,color:.black,lineWidth:1,image:image,layerID:state.activeID)
                 try state.layers[0].raster.edit(in:state.rect,canvas:state.size) { object.draw(on:$0) }
                 return (state,nil)
@@ -518,7 +953,10 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }; self.busy=false
                 switch result {
-                case .success(let value): self.projectURL=value.1; self.thumbnailCache=[:]; self.model.reset(to:value.0); self.fitCanvas()
+                case .success(let value):
+                    self.projectURL=value.1; self.thumbnailCache=[:]
+                    self.recordRecentFile(targetURL)
+                    self.model.reset(to:value.0); self.fitCanvas()
                 case .failure(let error): self.show(error)
                 }
                 self.updateStatus()
@@ -543,7 +981,10 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }; self.busy=false
                 switch result {
-                case .success: self.projectURL=target; self.model.dirty=false; self.refresh(nil); completion?()
+                case .success:
+                    self.projectURL=target; self.model.dirty=false
+                    self.recordRecentFile(target)
+                    self.refresh(nil); completion?()
                 case .failure(let error): self.show(error)
                 }
                 self.updateStatus()
@@ -596,6 +1037,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
             if let text=activeTextEditor { return text.undoManager?.canRedo ?? false }
             return !model.redoStack.isEmpty
         case #selector(cropSelection): return model.selection != nil
+        case #selector(clearRecentDocuments(_:)): return !recentHistory.urls.isEmpty
         default: return true
         }
     }

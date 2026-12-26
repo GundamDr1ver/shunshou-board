@@ -74,6 +74,8 @@ enum Tool: String, CaseIterable {
     }
 }
 
+enum MirrorEdge { case top, bottom, left, right }
+
 struct CopiedTextBox: Codable, Equatable {
     var text: String
     var fontName: String
@@ -83,6 +85,9 @@ struct CopiedTextBox: Codable, Equatable {
     var lineWidth: CGFloat
     var cutouts: [CGRect] = []
     var customWidth = false
+    var rotation: CGFloat = 0
+    var flippedX = false
+    var flippedY = false
 }
 
 struct EditableObject {
@@ -99,6 +104,9 @@ struct EditableObject {
     var layerID: UUID
     var cutouts: [CGRect] = []
     var customWidth = false
+    var rotation: CGFloat = 0
+    var flippedX = false
+    var flippedY = false
 
     static func defaultTextSize(fontName: String, fontSize: CGFloat) -> CGSize {
         let font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
@@ -108,7 +116,29 @@ struct EditableObject {
 
     func startsNextStroke(using tool: Tool) -> Bool { false }
 
-    var bounds: CGRect { frame.insetBy(dx: -max(lineWidth, 2) * 3, dy: -max(lineWidth, 2) * 3) }
+    var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
+
+    func localToCanvas(_ local: CGPoint) -> CGPoint {
+        let c = center, cs = cos(rotation), sn = sin(rotation)
+        return CGPoint(x: c.x + local.x * cs - local.y * sn, y: c.y + local.x * sn + local.y * cs)
+    }
+
+    func canvasToLocal(_ point: CGPoint) -> CGPoint {
+        let c = center, dx = point.x - c.x, dy = point.y - c.y, cs = cos(rotation), sn = sin(rotation)
+        return CGPoint(x: dx * cs + dy * sn, y: -dx * sn + dy * cs)
+    }
+
+    var rotatedCorners: [CGPoint] {
+        let hw = frame.width / 2, hh = frame.height / 2
+        return [CGPoint(x: -hw, y: -hh), CGPoint(x: hw, y: -hh), CGPoint(x: hw, y: hh), CGPoint(x: -hw, y: hh)].map(localToCanvas)
+    }
+
+    var occupiedBounds: CGRect {
+        guard rotation != 0 else { return frame }
+        return Geometry.bounds(rotatedCorners)
+    }
+
+    var bounds: CGRect { occupiedBounds.insetBy(dx: -max(lineWidth, 2) * 3, dy: -max(lineWidth, 2) * 3) }
     mutating func move(by d: CGPoint) {
         frame.origin.x += d.x; frame.origin.y += d.y; points = points.map { CGPoint(x: $0.x + d.x, y: $0.y + d.y) }
         cutouts=cutouts.map { $0.offsetBy(dx:d.x,dy:d.y) }
@@ -121,6 +151,33 @@ struct EditableObject {
         }
         if tool == .text { customWidth = true }
         frame = rect
+    }
+    mutating func scaleProportionally(by factor: CGFloat) {
+        guard factor > 0 else { return }
+        let newWidth = max(1, frame.width * factor)
+        let newHeight = max(1, frame.height * factor)
+        if tool == .text {
+            fontSize = max(1, min(2000, fontSize * factor))
+        }
+        resize(to: CGRect(origin: frame.origin, size: CGSize(width: newWidth, height: newHeight)))
+    }
+    mutating func flipMirror(_ edge: MirrorEdge) {
+        let w = frame.width, h = frame.height
+        let cs = cos(rotation), sn = sin(rotation)
+        switch edge {
+        case .top:
+            move(by: CGPoint(x: h * sn, y: -h * cs))
+            flippedY.toggle()
+        case .bottom:
+            move(by: CGPoint(x: -h * sn, y: h * cs))
+            flippedY.toggle()
+        case .left:
+            move(by: CGPoint(x: -w * cs, y: -w * sn))
+            flippedX.toggle()
+        case .right:
+            move(by: CGPoint(x: w * cs, y: w * sn))
+            flippedX.toggle()
+        }
     }
     mutating func fitText(maxWidth: CGFloat) {
         guard tool == .text else { return }
@@ -146,7 +203,7 @@ struct EditableObject {
         frame.size.height = customWidth ? max(frame.height, max(minHeight, requiredHeight)) : max(minHeight, requiredHeight)
     }
     func renderedImage() throws -> CGImage {
-        let source = tool == .text ? frame : bounds
+        let source = tool == .text ? occupiedBounds : bounds
         let x0 = floor(source.minX), y0 = floor(source.minY)
         let w = max(1, Int(ceil(source.maxX) - x0)), h = max(1, Int(ceil(source.maxY) - y0))
         let c = try bitmapContext(w, h)
@@ -160,6 +217,13 @@ struct EditableObject {
         for hole in cutouts {
             let clipped=hole.intersection(bounds)
             if !clipped.isNull { c.beginPath(); c.addRect(bounds); c.addRect(clipped); c.clip(using:.evenOdd) }
+        }
+        if rotation != 0 || flippedX || flippedY {
+            let mid = center
+            c.translateBy(x: mid.x, y: mid.y)
+            if rotation != 0 { c.rotate(by: rotation) }
+            if flippedX || flippedY { c.scaleBy(x: flippedX ? -1 : 1, y: flippedY ? -1 : 1) }
+            c.translateBy(x: -mid.x, y: -mid.y)
         }
         c.setStrokeColor(color.cg); c.setFillColor(color.cg); c.setLineWidth(lineWidth); c.setLineCap(.round); c.setLineJoin(.round)
         if let image { drawImage(image, in: frame, on: c); return }

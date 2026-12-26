@@ -71,14 +71,16 @@ struct Raster {
 
     func cropped(to rect: CGRect, oldSize: CGSize) throws -> Raster {
         var result = Raster()
+        let oldBounds = CGRect(origin: .zero, size: oldSize)
         for key in Self.keys(in:CGRect(origin:.zero,size:rect.size)) {
             let target = Self.rect(key)
-            let sourceRect = target.offsetBy(dx:rect.minX,dy:rect.minY).intersection(rect)
+            let sourceRect = target.offsetBy(dx:rect.minX,dy:rect.minY).intersection(rect).intersection(oldBounds)
+            guard !sourceRect.isNull, sourceRect.width > 0, sourceRect.height > 0 else { continue }
             let hasContent = Self.keys(in:sourceRect).contains { tiles[$0] != nil } || (source != nil && sourceRect.intersects(CGRect(origin:.zero,size:sourceSize)))
             guard hasContent else { continue }
             let c = try bitmapContext(Self.tileSize,Self.tileSize)
             c.translateBy(x:-target.minX-rect.minX,y:-target.minY-rect.minY)
-            c.clip(to:rect)
+            c.clip(to:rect.intersection(oldBounds))
             try draw(on:c,in:sourceRect)
             result.tiles[key]=c.makeImage()
         }
@@ -189,6 +191,11 @@ final class BoardModel {
 
     func notify(_ region: CGRect? = nil) { changed?(region) }
     func startObject(_ object: EditableObject) { pending=object; redoStack=[]; notify() }
+    func recordHistory(_ name: String, state beforeState: BoardState, pending beforePending: EditableObject?) {
+        undoStack.append(HistoryEntry(name: name, state: beforeState, pending: beforePending))
+        redoStack.removeAll()
+        dirty = true
+    }
     func transaction(_ name: String, _ body: (inout BoardState) throws -> Void) throws {
         let before=state
         do { try body(&state) } catch { state=before; throw error }
@@ -288,11 +295,22 @@ final class BoardModel {
             s.layers.remove(at:i); s.activeID=s.layers[i-1].id
         }
     }
+    func minimumCanvasSizeForPending() -> CGSize {
+        syncPending?()
+        guard let pending else { return CGSize(width: 1, height: 1) }
+        let box = pending.occupiedBounds
+        return CGSize(width: max(1, ceil(box.maxX)), height: max(1, ceil(box.maxY)))
+    }
+    func clampCanvasSize(_ size: CGSize) -> CGSize {
+        let minSize = minimumCanvasSizeForPending()
+        return CGSize(width: max(minSize.width, ceil(size.width)), height: max(minSize.height, ceil(size.height)))
+    }
     func resize(_ size: CGSize) throws {
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else { return }
-        let target=CGSize(width:ceil(size.width),height:ceil(size.height))
+        syncPending?()
+        let target = clampCanvasSize(size)
         guard target != state.size else { return }
-        try bake()
+        let activePending = pending
         try transaction("画布尺寸") { s in
             if target.width < s.size.width || target.height < s.size.height {
                 let kept=CGRect(origin:.zero,size:CGSize(width:min(target.width,s.size.width),height:min(target.height,s.size.height)))
@@ -304,6 +322,39 @@ final class BoardModel {
             }
             s.size=target
         }
+        undoStack[undoStack.count-1].pending = activePending
+    }
+    @discardableResult
+    func expandCanvasToFitPending(recordUndo: Bool = false) throws -> CGPoint {
+        guard var object = pending else { return .zero }
+        let box = object.occupiedBounds
+        let shiftX = box.minX < 0 ? ceil(-box.minX) : 0
+        let shiftY = box.minY < 0 ? ceil(-box.minY) : 0
+        let newWidth = max(state.size.width + shiftX, ceil(box.maxX + shiftX))
+        let newHeight = max(state.size.height + shiftY, ceil(box.maxY + shiftY))
+        let newSize = CGSize(width: max(1, newWidth), height: max(1, newHeight))
+        guard shiftX > 0 || shiftY > 0 || newSize != state.size else { return .zero }
+        let beforeState = state
+        let beforePending = pending
+        if shiftX > 0 || shiftY > 0 {
+            let shiftedRect = CGRect(x: -shiftX, y: -shiftY, width: newSize.width, height: newSize.height)
+            for i in state.layers.indices {
+                state.layers[i].raster = try state.layers[i].raster.cropped(to: shiftedRect, oldSize: beforeState.size)
+                state.layers[i].backgroundHoles = state.layers[i].backgroundHoles.map { $0.offsetBy(dx: shiftX, dy: shiftY) }
+                state.layers[i].touch(pixels: true)
+            }
+            object.move(by: CGPoint(x: shiftX, y: shiftY))
+            pending = object
+            if let sel = selection { selection = sel.offsetBy(dx: shiftX, dy: shiftY) }
+        }
+        state.size = newSize
+        if recordUndo {
+            undoStack.append(HistoryEntry(name: "画布扩展", state: beforeState, pending: beforePending))
+            redoStack.removeAll()
+        }
+        dirty = true
+        notify()
+        return CGPoint(x: shiftX, y: shiftY)
     }
     func crop() throws {
         guard let region=selection?.intersection(state.rect).integral, region.width > 0, region.height > 0 else { return }

@@ -42,7 +42,7 @@ final class NativeAcceptanceTests: XCTestCase {
         drag(b,from:CGPoint(x:150,y:130),to:CGPoint(x:180,y:150))
         XCTAssertEqual(b.model.pending?.points.first,CGPoint(x:150,y:170))
         key(b,code:124); key(b,code:125,flags:.shift)
-        XCTAssertEqual(b.model.pending?.points.first,CGPoint(x:151,y:180))
+        XCTAssertEqual(b.model.pending?.points.first,CGPoint(x:151,y:190))
         key(b,code:36); XCTAssertNil(b.model.pending); XCTAssertEqual(b.model.undoStack.count,2)
         let revision=b.model.state.layers[0].contentRevision
         b.undo(nil); XCTAssertNotEqual(b.model.state.layers[0].contentRevision,revision)
@@ -104,15 +104,16 @@ final class NativeAcceptanceTests: XCTestCase {
 
     func testShapeResizeSnapsItsEndpoint() throws {
         let b=board(tool:.rectangle)
+        b.scroll.magnification=2.0; b.rulersChanged() // snapStep = 10
         drag(b,from:CGPoint(x:103,y:107),to:CGPoint(x:207,y:183))
         XCTAssertEqual(b.model.pending?.frame,CGRect(x:103,y:107,width:104,height:76))
         drag(b,from:CGPoint(x:207,y:183),to:CGPoint(x:237,y:214),flags:.shift)
         XCTAssertEqual(b.model.pending?.frame.maxX,240)
         XCTAssertEqual(b.model.pending?.frame.maxY,210)
-        b.snapField.integerValue=100
-        drag(b,from:CGPoint(x:240,y:210),to:CGPoint(x:390,y:305),flags:.shift)
+        b.scroll.magnification=0.75; b.rulersChanged() // snapStep = 40
+        drag(b,from:CGPoint(x:240,y:210),to:CGPoint(x:390,y:315),flags:.shift)
         XCTAssertEqual(b.model.pending?.frame.maxX,400)
-        XCTAssertEqual(b.model.pending?.frame.maxY,300)
+        XCTAssertEqual(b.model.pending?.frame.maxY,320)
         key(b,code:53); XCTAssertNil(b.model.pending); XCTAssertTrue(b.model.state.layers[0].raster.tiles.isEmpty)
     }
 
@@ -374,5 +375,142 @@ final class NativeAcceptanceTests: XCTestCase {
         XCTAssertTrue(b2.windowShouldClose(window2))
         window2.orderOut(nil)
         XCTAssertEqual(prompts2,1)
+    }
+
+    func testOversizedImagePasteExpandsCanvasBy100PxAndCentersViewport() throws {
+        let b=board(tool:.select)
+        let pb=NSPasteboard(name:NSPasteboard.Name("SimpleBoardOversizePaste-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        b.pasteboard=pb
+
+        let imgW=1800, imgH=1200
+        let c=try bitmapContext(imgW,imgH)
+        c.setFillColor(RGBA(r:0.2,g:0.5,b:0.9,a:1).cg)
+        c.fill(CGRect(x:0,y:0,width:imgW,height:imgH))
+        pb.clearContents()
+        pb.setData(try imageData(XCTUnwrap(c.makeImage())),forType:.png)
+
+        b.paste(nil)
+        XCTAssertEqual(b.model.state.size,CGSize(width:CGFloat(imgW+100),height:CGFloat(imgH+100)))
+        let pasted=try XCTUnwrap(b.model.pending)
+        XCTAssertEqual(pasted.frame.size,CGSize(width:imgW,height:imgH))
+
+        let visible=b.scroll.contentView.bounds
+        XCTAssertEqual(visible.midX,pasted.frame.midX,accuracy:2.0)
+        XCTAssertEqual(visible.midY,pasted.frame.midY,accuracy:2.0)
+        b.cancelObject()
+        b.model.dirty=false
+    }
+
+    func testCanvasStretchPreservesPendingFocusClampsToObjectAndObjectExpandsCanvas() throws {
+        let b=board(tool:.rectangle)
+        drag(b,from:CGPoint(x:200,y:150),to:CGPoint(x:500,y:350))
+        XCTAssertEqual(b.model.pending?.frame,CGRect(x:200,y:150,width:300,height:200))
+
+        // Dragging canvas right edge inward to x=300 must clamp at object's maxX (500) and keep pending focused!
+        drag(b,from:CGPoint(x:1280,y:400),to:CGPoint(x:300,y:400))
+        XCTAssertEqual(b.model.state.size.width,500)
+        XCTAssertNotNil(b.model.pending,"Manual canvas stretch must preserve pending object focus")
+        XCTAssertTrue(b.model.state.layers[0].raster.tiles.isEmpty,"Pending object must not be baked by canvas stretch")
+
+        // Dragging canvas bottom edge inward to y=100 must clamp at object's maxY (350) and keep pending focused!
+        drag(b,from:CGPoint(x:250,y:800),to:CGPoint(x:250,y:100))
+        XCTAssertEqual(b.model.state.size.height,350)
+        XCTAssertNotNil(b.model.pending)
+
+        // Moving the pending object beyond the right/bottom canvas boundary expands the canvas simultaneously!
+        drag(b,from:CGPoint(x:300,y:250),to:CGPoint(x:450,y:350))
+        XCTAssertEqual(b.model.pending?.frame.maxX,650)
+        XCTAssertEqual(b.model.pending?.frame.maxY,450)
+        XCTAssertEqual(b.model.state.size,CGSize(width:650,height:450))
+        b.cancelObject()
+        b.model.dirty=false
+    }
+
+    func testObjectScaleButtonsMirrorFlipTrianglesAndCornerRotationArc() throws {
+        let b=board(tool:.triangle)
+        b.fill.state = .on
+        drag(b,from:CGPoint(x:100,y:40),to:CGPoint(x:200,y:120))
+        XCTAssertEqual(b.model.pending?.frame,CGRect(x:100,y:40,width:100,height:80))
+        b.crosshairOverlay.updateGuides()
+        XCTAssertNotNil(b.crosshairOverlay.flipHandles.path)
+        XCTAssertNotNil(b.crosshairOverlay.rotateHandle.path)
+
+        // +/- 0.1 proportional scale buttons around object W/H
+        b.scaleObjectUp()
+        XCTAssertEqual(try XCTUnwrap(b.model.pending?.frame.width),110,accuracy:0.01)
+        XCTAssertEqual(try XCTUnwrap(b.model.pending?.frame.height),88,accuracy:0.01)
+        b.scaleObjectDown()
+        XCTAssertEqual(try XCTUnwrap(b.model.pending?.frame.width),99,accuracy:0.01)
+        XCTAssertEqual(try XCTUnwrap(b.model.pending?.frame.height),79.2,accuracy:0.01)
+
+        // Click bottom mirror-flip triangle (11pt below bottom edge): mirrors across bottom edge
+        let beforeBottom=try XCTUnwrap(b.model.pending?.frame)
+        let bottomButton=CGPoint(x:beforeBottom.midX,y:beforeBottom.maxY+11)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,bottomButton))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,bottomButton))
+        let afterBottom=try XCTUnwrap(b.model.pending)
+        XCTAssertTrue(afterBottom.flippedY)
+        XCTAssertEqual(afterBottom.frame.minY,beforeBottom.maxY,accuracy:0.01)
+
+        // Click top mirror-flip triangle twice so second flip crosses y < 0 and shifts canvas downward
+        let topButton1=CGPoint(x:afterBottom.frame.midX,y:afterBottom.frame.minY-11)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,topButton1))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,topButton1))
+        let backToTop=try XCTUnwrap(b.model.pending)
+        XCTAssertFalse(backToTop.flippedY)
+        XCTAssertEqual(backToTop.frame.minY,40,accuracy:0.01)
+
+        let oldCanvasHeight=b.model.state.size.height
+        let topButton2=CGPoint(x:backToTop.frame.midX,y:backToTop.frame.minY-11)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,topButton2))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,topButton2))
+        let shiftedTop=try XCTUnwrap(b.model.pending)
+        XCTAssertTrue(shiftedTop.flippedY)
+        XCTAssertGreaterThanOrEqual(shiftedTop.frame.minY,0)
+        XCTAssertGreaterThan(b.model.state.size.height,oldCanvasHeight,"Canvas must expand downward when top flip crosses y < 0")
+
+        // Click right mirror-flip triangle (11pt right of right edge): mirrors across right edge
+        let rightButton=CGPoint(x:shiftedTop.frame.maxX+11,y:shiftedTop.frame.midY)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,rightButton))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,rightButton))
+        let afterRight=try XCTUnwrap(b.model.pending)
+        XCTAssertTrue(afterRight.flippedX)
+        XCTAssertEqual(afterRight.frame.minX,shiftedTop.frame.maxX,accuracy:0.01)
+
+        // Click left mirror-flip triangle twice so second flip crosses x < 0 and expands canvas rightward
+        let leftButton1=CGPoint(x:afterRight.frame.minX-11,y:afterRight.frame.midY)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,leftButton1))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,leftButton1))
+        let backToLeft=try XCTUnwrap(b.model.pending)
+        XCTAssertFalse(backToLeft.flippedX)
+        XCTAssertEqual(backToLeft.frame.minX,shiftedTop.frame.minX,accuracy:0.01)
+
+        b.model.pending?.move(by:CGPoint(x:-60,y:0))
+        let nearLeftEdge=try XCTUnwrap(b.model.pending)
+        let oldCanvasWidth=b.model.state.size.width
+        let leftButton2=CGPoint(x:nearLeftEdge.frame.minX-11,y:nearLeftEdge.frame.midY)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,leftButton2))
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,leftButton2))
+        let shiftedLeft=try XCTUnwrap(b.model.pending)
+        XCTAssertTrue(shiftedLeft.flippedX)
+        XCTAssertGreaterThanOrEqual(shiftedLeft.frame.minX,0)
+        XCTAssertGreaterThan(b.model.state.size.width,oldCanvasWidth,"Canvas must expand rightward when left flip crosses x < 0")
+
+        // Drag bottom-right outer curved arrow rotation arc with Shift to snap rotation around center
+        // (Move slightly down/right first so rotating stays inside top/left canvas boundary without extra shift)
+        b.model.pending?.move(by:CGPoint(x:40,y:40))
+        let readyToRotate=try XCTUnwrap(b.model.pending)
+        let center=readyToRotate.center
+        let arcGrab=CGPoint(x:readyToRotate.frame.maxX+10,y:readyToRotate.frame.maxY+10)
+        let targetPoint=CGPoint(x:center.x-80,y:center.y+80)
+        drag(b,from:arcGrab,to:targetPoint,flags:.shift)
+        let rotated=try XCTUnwrap(b.model.pending)
+        XCTAssertEqual(rotated.center.x,center.x,accuracy:0.01)
+        XCTAssertEqual(rotated.center.y,center.y,accuracy:0.01)
+        XCTAssertNotEqual(rotated.rotation,0)
+        try b.model.bake()
+        XCTAssertNil(b.model.pending)
+        b.model.dirty=false
     }
 }
