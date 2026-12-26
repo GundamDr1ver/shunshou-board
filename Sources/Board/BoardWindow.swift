@@ -152,18 +152,18 @@ final class ToolbarColorWell: NSColorWell {
 
 final class ToolbarDivider: NSView {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
-    override var intrinsicContentSize: NSSize { NSSize(width: 17, height: toolbarControlHeight) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 9, height: toolbarControlHeight) }
 
     init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: 17, height: toolbarControlHeight))
-        widthAnchor.constraint(equalToConstant: 17).isActive = true
+        super.init(frame: CGRect(x: 0, y: 0, width: 9, height: toolbarControlHeight))
+        widthAnchor.constraint(equalToConstant: 9).isActive = true
         heightAnchor.constraint(equalToConstant: toolbarControlHeight).isActive = true
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(0.16).setFill()
-        CGRect(x: floor(bounds.midX), y: (bounds.height - 16) / 2, width: 1, height: 16).fill()
+        NSColor.separatorColor.setFill()
+        CGRect(x: floor(bounds.midX), y: (bounds.height - 14) / 2, width: 1, height: 14).fill()
     }
 }
 
@@ -180,7 +180,9 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     let foreground=ToolbarColorWell()
     let background=NSColorWell()
     let opacity=NSSlider(value:1,minValue:0,maxValue:1,target:nil,action:nil)
+    let opacityValueLabel=NSTextField(labelWithString:"100%")
     let backgroundAlpha=NSSlider(value:0,minValue:0,maxValue:1,target:nil,action:nil)
+    let backgroundAlphaValueLabel=NSTextField(labelWithString:"0%")
     let geometry=NSButton(checkboxWithTitle:"识别图形",target:nil,action:nil)
     private var brushPopover: NSPopover?
     let fill=NSButton(checkboxWithTitle:"填充",target:nil,action:nil)
@@ -327,16 +329,18 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         let settings=row([
             NSTextField(labelWithString:"笔宽"),fixed(widthField,width:48),fill,
             ToolbarDivider(),toolbarButton("字体",#selector(chooseFont)),fixed(fontSizeField,width:48),
-            toolbarButton("取色",#selector(sampleColor),symbol:"eyedropper"),NSTextField(labelWithString:"颜色"),fixed(foreground,width:44),historyRow
+            ToolbarDivider(),toolbarButton("取色",#selector(sampleColor),symbol:"eyedropper"),NSTextField(labelWithString:"颜色"),fixed(foreground,width:44),historyRow
         ])
         settings.edgeInsets=NSEdgeInsets(top:0,left:12,bottom:0,right:12); root.addArrangedSubview(settings)
 
         let operations=row([
             toolbarButton("撤销",#selector(undo(_:)),symbol:"arrow.uturn.backward"),
             toolbarButton("重做",#selector(redo(_:)),symbol:"arrow.uturn.forward"),
+            ToolbarDivider(),
             toolbarButton("确认 ↩",#selector(confirmObject)),
             toolbarButton("取消 Esc",#selector(cancelObject)),
             toolbarButton("裁剪选区",#selector(cropSelection)),
+            ToolbarDivider(),
             toolbarButton("−",#selector(zoomOut)),
             toolbarButton("适合窗口",#selector(fitCanvas)),
             toolbarButton("+",#selector(zoomIn)),
@@ -362,15 +366,17 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         status.lineBreakMode = .byTruncatingTail; status.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         crosshairHint.font = .systemFont(ofSize:11,weight:.regular); crosshairHint.textColor = .secondaryLabelColor
         crosshairHint.alignment = .right; crosshairHint.setContentCompressionResistancePriority(.required,for:.horizontal)
+        let bottomSeparator=separator()
         let bottomSpacer=NSView(); bottomSpacer.setContentHuggingPriority(.defaultLow,for:.horizontal)
         let bottom=row([status,bottomSpacer,crosshairHint]); bottom.edgeInsets=NSEdgeInsets(top:6,left:12,bottom:6,right:8)
-        for view in [scroll,topRuler,rightRuler,crosshairOverlay,bottom] { view.translatesAutoresizingMaskIntoConstraints=false; drawing.addSubview(view) }
+        for view in [scroll,topRuler,rightRuler,crosshairOverlay,bottomSeparator,bottom] { view.translatesAutoresizingMaskIntoConstraints=false; drawing.addSubview(view) }
         rulerHeight=topRuler.heightAnchor.constraint(equalToConstant:24); rulerWidth=rightRuler.widthAnchor.constraint(equalToConstant:46)
         NSLayoutConstraint.activate([
             topRuler.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),topRuler.topAnchor.constraint(equalTo:drawing.topAnchor),topRuler.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),rulerHeight!,
-            scroll.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),scroll.topAnchor.constraint(equalTo:topRuler.bottomAnchor),scroll.bottomAnchor.constraint(equalTo:bottom.topAnchor),scroll.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),
+            scroll.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),scroll.topAnchor.constraint(equalTo:topRuler.bottomAnchor),scroll.bottomAnchor.constraint(equalTo:bottomSeparator.topAnchor),scroll.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),
             crosshairOverlay.leadingAnchor.constraint(equalTo:scroll.leadingAnchor),crosshairOverlay.topAnchor.constraint(equalTo:scroll.topAnchor),crosshairOverlay.trailingAnchor.constraint(equalTo:scroll.trailingAnchor),crosshairOverlay.bottomAnchor.constraint(equalTo:scroll.bottomAnchor),
-            rightRuler.topAnchor.constraint(equalTo:scroll.topAnchor),rightRuler.trailingAnchor.constraint(equalTo:drawing.trailingAnchor),rightRuler.bottomAnchor.constraint(equalTo:bottom.topAnchor),rulerWidth!,
+            rightRuler.topAnchor.constraint(equalTo:scroll.topAnchor),rightRuler.trailingAnchor.constraint(equalTo:drawing.trailingAnchor),rightRuler.bottomAnchor.constraint(equalTo:bottomSeparator.topAnchor),rulerWidth!,
+            bottomSeparator.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),bottomSeparator.trailingAnchor.constraint(equalTo:drawing.trailingAnchor),bottomSeparator.bottomAnchor.constraint(equalTo:bottom.topAnchor),
             bottom.leadingAnchor.constraint(equalTo:drawing.leadingAnchor),bottom.trailingAnchor.constraint(equalTo:rightRuler.leadingAnchor),bottom.bottomAnchor.constraint(equalTo:drawing.bottomAnchor)])
 
         let sidebar=buildSidebar()
@@ -384,7 +390,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
     }
     private func separator() -> NSView { let box=NSBox(); box.boxType = .separator; return box }
     private func buildSidebar() -> NSView {
-        let heading=NSTextField(labelWithString:"图层"); heading.font = .boldSystemFont(ofSize:14)
+        let heading=NSTextField(labelWithString:"图层"); heading.font = .systemFont(ofSize:13,weight:.semibold)
         let help=NSTextField(wrappingLabelWithString:"拖拽调整层序 · ⌘点击多选\n拖入图片时悬停选层，松开切换到该层"); help.font = .systemFont(ofSize:11); help.textColor = .secondaryLabelColor
         let column=NSTableColumn(identifier:NSUserInterfaceItemIdentifier("layer")); column.minWidth=0; column.width=216; column.resizingMask = .autoresizingMask
         table.style = .plain; table.intercellSpacing=CGSize(width:0,height:2)
@@ -393,15 +399,47 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         table.registerForDraggedTypes([.boardLayer,.fileURL,.png,.tiff]); table.setDraggingSourceOperationMask(.move,forLocal:true)
         table.setAccessibilityLabel("图层列表：拖拽排序，Command 点击多选，拖入图片悬停选层")
         let list=NSScrollView(); list.documentView=table; list.hasVerticalScroller=true; list.hasHorizontalScroller=false; list.borderType = .noBorder
-        let add=row([addLayerButton,deleteLayerButton,duplicateLayerButton],spacing:8); add.distribution = .fillEqually
-        let below=row([renameLayerButton,mergeLayerButton],spacing:8); below.distribution = .fillEqually
+        list.wantsLayer=true; list.layer?.cornerRadius=6; list.layer?.borderWidth=1; list.layer?.borderColor=NSColor.separatorColor.withAlphaComponent(0.6).cgColor; list.layer?.masksToBounds=true
+        let add=row([addLayerButton,deleteLayerButton,duplicateLayerButton],spacing:6); add.distribution = .fillEqually
+        let below=row([renameLayerButton,mergeLayerButton],spacing:6); below.distribution = .fillEqually
+        for b in [addLayerButton,deleteLayerButton,duplicateLayerButton,renameLayerButton,mergeLayerButton] {
+            b.heightAnchor.constraint(equalToConstant:toolbarControlHeight).isActive=true
+        }
         background.supportsAlpha=false; background.target=self; background.action=#selector(layerBackgroundChanged); background.setAccessibilityLabel("图层背景颜色")
+        background.heightAnchor.constraint(equalToConstant:toolbarControlHeight).isActive=true
         backgroundAlpha.target=self; backgroundAlpha.action=#selector(layerBackgroundChanged); backgroundAlpha.isContinuous=false; backgroundAlpha.setAccessibilityLabel("背景透明度")
         opacity.target=self; opacity.action=#selector(layerOpacityChanged); opacity.isContinuous=false; opacity.setAccessibilityLabel("整层透明度")
-        let stack=NSStackView(views:[heading,help,list,add,below,separator(),row([NSTextField(labelWithString:"背景色"),fixed(background,width:44)]),NSTextField(labelWithString:"背景不透明度"),backgroundAlpha,NSTextField(labelWithString:"整层不透明度"),opacity])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing=9; stack.edgeInsets=NSEdgeInsets(top:14,left:12,bottom:16,right:12)
-        for v in [help,list,add,below,backgroundAlpha,opacity] { v.widthAnchor.constraint(equalTo:stack.widthAnchor,constant:-24).isActive=true }
+        for valueLabel in [backgroundAlphaValueLabel,opacityValueLabel] {
+            valueLabel.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular)
+            valueLabel.textColor = .secondaryLabelColor
+            valueLabel.alignment = .right
+        }
+        func inspectorRow(_ title: String, _ trailing: NSView) -> NSStackView {
+            let label=NSTextField(labelWithString:title); label.font = .systemFont(ofSize:12); label.textColor = .labelColor
+            let spacer=NSView(); spacer.setContentHuggingPriority(.defaultLow,for:.horizontal)
+            let r=row([label,spacer,trailing],spacing:6)
+            return r
+        }
+        let bgRow=inspectorRow("背景色",fixed(background,width:44))
+        let bgAlphaHeader=inspectorRow("背景不透明度",backgroundAlphaValueLabel)
+        let opacityHeader=inspectorRow("整层不透明度",opacityValueLabel)
+        let stack=NSStackView(views:[heading,help,list,add,below,separator(),bgRow,bgAlphaHeader,backgroundAlpha,opacityHeader,opacity])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing=8; stack.edgeInsets=NSEdgeInsets(top:12,left:12,bottom:16,right:12)
+        stack.setCustomSpacing(4,after:heading)
+        stack.setCustomSpacing(10,after:help)
+        stack.setCustomSpacing(10,after:list)
+        stack.setCustomSpacing(6,after:add)
+        stack.setCustomSpacing(12,after:below)
+        stack.setCustomSpacing(12,after:stack.arrangedSubviews[5])
+        stack.setCustomSpacing(10,after:bgRow)
+        stack.setCustomSpacing(4,after:bgAlphaHeader)
+        stack.setCustomSpacing(10,after:backgroundAlpha)
+        stack.setCustomSpacing(4,after:opacityHeader)
+        for v in [help,list,add,below,bgRow,bgAlphaHeader,backgroundAlpha,opacityHeader,opacity] { v.widthAnchor.constraint(equalTo:stack.widthAnchor,constant:-24).isActive=true }
+        stack.arrangedSubviews[5].widthAnchor.constraint(equalTo:stack.widthAnchor,constant:-24).isActive=true
         list.heightAnchor.constraint(greaterThanOrEqualToConstant:120).isActive=true
+        stack.wantsLayer=true
+        stack.layer?.backgroundColor=NSColor.controlBackgroundColor.cgColor
         return stack
     }
     func layerAt(_ row: Int) -> Layer { model.state.layers[model.state.layers.count-1-row] }
@@ -412,6 +450,7 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         let lock=NSButton(image:NSImage(systemSymbolName:layer.locked ? "lock.fill":"lock.open",accessibilityDescription:"锁定或解锁图层")!,target:self,action:#selector(toggleLocked(_:)))
         for b in [eye,lock] { b.bezelStyle = .inline; b.tag=row; b.isBordered=false; b.isEnabled=selectedLayerIDs.count == 1; b.widthAnchor.constraint(equalToConstant:20).isActive=true; b.setContentCompressionResistancePriority(.required,for:.horizontal) }
         let thumb=NSImageView(); thumb.imageScaling = .scaleProportionallyUpOrDown; thumb.image=thumbnail(layer)
+        thumb.wantsLayer=true; thumb.layer?.cornerRadius=4; thumb.layer?.borderWidth=0.75; thumb.layer?.borderColor=NSColor.separatorColor.cgColor; thumb.layer?.backgroundColor=NSColor.white.cgColor; thumb.layer?.masksToBounds=true
         let name=LayerNameField(labelWithString:layer.name); name.font = .systemFont(ofSize:12); name.usesSingleLineMode=true
         name.cell?.isScrollable=false; name.cell?.wraps=false; name.lineBreakMode = .byTruncatingTail; name.maximumNumberOfLines=1
         name.setContentCompressionResistancePriority(.defaultLow,for:.horizontal); name.setContentHuggingPriority(.defaultLow,for:.horizontal)
@@ -505,6 +544,8 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         let layer=model.state.layers[model.state.activeIndex]
         background.color=RGBA(r:layer.background.r,g:layer.background.g,b:layer.background.b,a:1).ns
         backgroundAlpha.doubleValue=layer.background.a; opacity.doubleValue=layer.opacity
+        backgroundAlphaValueLabel.stringValue="\(Int((layer.background.a*100).rounded()))%"
+        opacityValueLabel.stringValue="\(Int((layer.opacity*100).rounded()))%"
         let single=selectedLayerIDs.count == 1
         duplicateLayerButton.isEnabled=single; renameLayerButton.isEnabled=single; mergeLayerButton.isEnabled=single && model.state.activeIndex > 0
         addLayerButton.isEnabled=true; deleteLayerButton.isEnabled = !selectedLayerIDs.isEmpty

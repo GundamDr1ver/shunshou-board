@@ -72,11 +72,13 @@ final class RecentHistory {
 
 final class ColorSwatch: NSButton {
     var color=RGBA.clear
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
     override func draw(_ dirtyRect: NSRect) {
-        let rect=bounds.insetBy(dx:2,dy:2)
-        NSColor.white.setFill(); NSBezierPath(roundedRect:rect,xRadius:3,yRadius:3).fill()
-        color.ns.setFill(); NSBezierPath(roundedRect:rect,xRadius:3,yRadius:3).fill()
-        NSColor.separatorColor.setStroke(); NSBezierPath(roundedRect:rect,xRadius:3,yRadius:3).stroke()
+        let rect=bounds.insetBy(dx:1.5,dy:1.5)
+        let path=NSBezierPath(roundedRect:rect,xRadius:4,yRadius:4)
+        NSColor.white.setFill(); path.fill()
+        color.ns.setFill(); path.fill()
+        NSColor.labelColor.withAlphaComponent(0.16).setStroke(); path.lineWidth=0.75; path.stroke()
     }
 }
 
