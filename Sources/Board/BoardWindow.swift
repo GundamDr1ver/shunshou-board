@@ -657,8 +657,13 @@ final class BoardWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSo
         return false
     }
     @objc func cropSelection() { perform { try model.crop() } }
-    @objc func toggleCrosshair() { canvas.crosshair.toggle(); crosshairOverlay.update(); updateCrosshairHint() }
-    @objc func freezeCrosshair() { canvas.trackingCrosshair.toggle(); if !canvas.trackingCrosshair { canvas.frozenPoint=canvas.pointer }; crosshairOverlay.update(); updateCrosshairHint() }
+    @objc func toggleCrosshair() { canvas.crosshair.toggle(); canvas.snapSpacingChanged(); updateCrosshairHint(); updateStatus() }
+    @objc func freezeCrosshair() {
+        canvas.trackingCrosshair.toggle()
+        if !canvas.trackingCrosshair { canvas.frozenPoint=canvas.pointer }
+        else { canvas.snapSpacingChanged() }
+        crosshairOverlay.update(); updateCrosshairHint(); updateStatus()
+    }
     @objc func toggleRulers() { topRuler.isHidden.toggle(); rightRuler.isHidden=topRuler.isHidden; rulerHeight?.constant=topRuler.isHidden ? 0:24; rulerWidth?.constant=topRuler.isHidden ? 0:46 }
     @objc func zoomIn() { scroll.setMagnification(min(64,canvas.zoom*1.5),centeredAt:canvas.pointer); canvas.needsDisplay=true; rulersChanged() }
     @objc func zoomOut() { scroll.setMagnification(max(0.05,canvas.zoom/1.5),centeredAt:canvas.pointer); canvas.needsDisplay=true; rulersChanged() }

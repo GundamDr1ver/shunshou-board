@@ -495,4 +495,130 @@ final class NativeAcceptanceTests: XCTestCase {
         XCTAssertNil(b.model.pending)
         b.model.dirty=false
     }
+
+    func testLockedCrosshairSnapsBrushRulerGeometryStartAndPrioritizesCenterWithWiderRange() throws {
+        let b=board(tool:.rectangle)
+        b.actualSize()
+        XCTAssertEqual(b.canvas.zoom,1,accuracy:0.001)
+        b.toggleCrosshair()
+        // Lock crosshair at a non-grid coordinate (303, 207) to verify center priority even over Shift grid snap!
+        b.canvas.mouseMoved(with:mouse(b,.mouseMoved,CGPoint(x:303,y:207)))
+        b.freezeCrosshair()
+        XCTAssertTrue(b.canvas.crosshairSnapActive)
+        XCTAssertEqual(b.canvas.frozenPoint,CGPoint(x:303,y:207))
+
+        // 1. Center snap has wider range (14pt > 8pt line snap) and higher priority than Shift grid snap (20px at zoom=1):
+        // At zoom=1, (312, 216) has |dx|=9 > 8 and |dy|=9 > 8 (outside single-axis line snap!), hypot(9, 9)=12.73 <= 14.
+        drag(b,from:CGPoint(x:312,y:216),to:CGPoint(x:453,y:338),flags:.shift)
+        let rectFromCenter=try XCTUnwrap(b.model.pending)
+        XCTAssertEqual(rectFromCenter.frame.origin,CGPoint(x:303,y:207),"Geometry start within 14pt of center must snap to crosshair center with priority over Shift grid")
+        XCTAssertEqual(rectFromCenter.frame.maxX,460)
+        XCTAssertEqual(rectFromCenter.frame.maxY,340)
+        b.cancelObject()
+
+        // Beyond 14pt diagonally (|dx|=11 > 8, |dy|=11 > 8, hypot=15.56 > 14), it does not snap to center
+        drag(b,from:CGPoint(x:314,y:218),to:CGPoint(x:450,y:340))
+        XCTAssertEqual(b.model.pending?.frame.origin,CGPoint(x:314,y:218))
+        b.cancelObject()
+
+        // 2. Single-axis crosshair snap as geometry start point: (420, 213) is 6pt from horizontal line y=207, far from x=303
+        drag(b,from:CGPoint(x:420,y:213),to:CGPoint(x:520,y:310))
+        let rectFromLine=try XCTUnwrap(b.model.pending)
+        XCTAssertEqual(rectFromLine.frame.origin,CGPoint(x:420,y:207))
+        b.cancelObject()
+
+        // 3. Brush ruler mode: starting near center (295, 201) snaps start to (303, 207) and wobbling within +-6pt along horizontal crosshair draws a dead-straight horizontal line at y=207!
+        b.toolControl.selectedSegment=Tool.allCases.firstIndex(of:.brush)!
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:295,y:201)))
+        for pt in [CGPoint(x:308,y:208),CGPoint(x:330,y:212),CGPoint(x:380,y:202),CGPoint(x:440,y:211)] {
+            b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,pt))
+        }
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:440,y:211)))
+        let hStroke=try XCTUnwrap(b.model.pending)
+        XCTAssertEqual(hStroke.points.first,CGPoint(x:303,y:207))
+        XCTAssertGreaterThanOrEqual(hStroke.points.count,4)
+        for pt in hStroke.points {
+            XCTAssertEqual(pt.y,207,accuracy:0.001,"All brush ruler points along horizontal crosshair must stay locked on y=207")
+        }
+        XCTAssertEqual(hStroke.points.last?.x,440)
+        b.cancelObject()
+
+        // 4. Vertical brush ruler: wobbling within +-6pt of x=303 draws a dead-straight vertical stroke at x=303
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,CGPoint(x:308,y:100)))
+        for pt in [CGPoint(x:298,y:150),CGPoint(x:306,y:260),CGPoint(x:301,y:330)] {
+            b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,pt))
+        }
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:301,y:330)))
+        let vStroke=try XCTUnwrap(b.model.pending)
+        for pt in vStroke.points {
+            XCTAssertEqual(pt.x,303,accuracy:0.001,"All brush ruler points along vertical crosshair must stay locked on x=303")
+        }
+        b.cancelObject()
+
+        // 5. Hiding crosshair disables crosshair snapping immediately
+        b.toggleCrosshair()
+        XCTAssertFalse(b.canvas.crosshairSnapActive)
+        b.toolControl.selectedSegment=Tool.allCases.firstIndex(of:.rectangle)!
+        drag(b,from:CGPoint(x:312,y:216),to:CGPoint(x:400,y:300))
+        XCTAssertEqual(b.model.pending?.frame.origin,CGPoint(x:312,y:216))
+        b.cancelObject()
+        b.model.dirty=false
+    }
+
+    func testObjectManipulationExtendsBlueDashedOutlineIntoHashGridWhilePressed() throws {
+        let b=board(tool:.rectangle)
+        drag(b,from:CGPoint(x:120,y:100),to:CGPoint(x:240,y:190))
+        let object=try XCTUnwrap(b.model.pending)
+        b.crosshairOverlay.updateGuides()
+        let idleBox=try XCTUnwrap(b.crosshairOverlay.objectOutline.path?.boundingBoxOfPath)
+        let clip=try XCTUnwrap(b.canvas.enclosingScrollView?.contentView)
+        let visibleCanvas=b.crosshairOverlay.convert(clip.bounds,from:clip)
+            .intersection(b.crosshairOverlay.bounds)
+            .intersection(b.crosshairOverlay.convert(b.model.state.rect,from:b.canvas))
+        XCTAssertLessThan(idleBox.width,visibleCanvas.width*0.5)
+        XCTAssertLessThan(idleBox.height,visibleCanvas.height*0.5)
+
+        // 1. Long-press / drag move on object body immediately extends dashed outline across full visible canvas (# grid)
+        let bodyGrab=CGPoint(x:object.frame.midX,y:object.frame.midY)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,bodyGrab))
+        XCTAssertTrue(b.canvas.isManipulatingObject)
+        let moveHoldBox=try XCTUnwrap(b.crosshairOverlay.objectOutline.path?.boundingBoxOfPath)
+        XCTAssertEqual(moveHoldBox.width,visibleCanvas.width,accuracy:1.0)
+        XCTAssertEqual(moveHoldBox.height,visibleCanvas.height,accuracy:1.0)
+        b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,CGPoint(x:bodyGrab.x+20,y:bodyGrab.y+15)))
+        let moveDragBox=try XCTUnwrap(b.crosshairOverlay.objectOutline.path?.boundingBoxOfPath)
+        XCTAssertEqual(moveDragBox.width,visibleCanvas.width,accuracy:1.0)
+        XCTAssertEqual(moveDragBox.height,visibleCanvas.height,accuracy:1.0)
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:bodyGrab.x+20,y:bodyGrab.y+15)))
+        XCTAssertFalse(b.canvas.isManipulatingObject)
+        let afterMoveBox=try XCTUnwrap(b.crosshairOverlay.objectOutline.path?.boundingBoxOfPath)
+        XCTAssertLessThan(afterMoveBox.width,visibleCanvas.width*0.5)
+
+        // 2. Long-press / drag resize handle extends dashed outline into # grid
+        let movedObj=try XCTUnwrap(b.model.pending)
+        let resizeGrab=CGPoint(x:movedObj.frame.maxX,y:movedObj.frame.maxY)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,resizeGrab))
+        XCTAssertTrue(b.canvas.isManipulatingObject)
+        let resizeHoldBox=try XCTUnwrap(b.crosshairOverlay.objectOutline.path?.boundingBoxOfPath)
+        XCTAssertEqual(resizeHoldBox.width,visibleCanvas.width,accuracy:1.0)
+        XCTAssertEqual(resizeHoldBox.height,visibleCanvas.height,accuracy:1.0)
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,resizeGrab))
+        XCTAssertFalse(b.canvas.isManipulatingObject)
+
+        // 3. Long-press / drag rotation handle extends rotated dashed outline into # grid and restores on release
+        let rotateGrab=CGPoint(x:movedObj.frame.maxX+10,y:movedObj.frame.maxY+10)
+        b.canvas.mouseDown(with:mouse(b,.leftMouseDown,rotateGrab))
+        XCTAssertTrue(b.canvas.isManipulatingObject)
+        b.canvas.mouseDragged(with:mouse(b,.leftMouseDragged,CGPoint(x:movedObj.center.x-60,y:movedObj.center.y+80)))
+        let rotateDragBox=try XCTUnwrap(b.crosshairOverlay.objectOutline.path?.boundingBoxOfPath)
+        XCTAssertEqual(rotateDragBox.width,visibleCanvas.width,accuracy:1.0)
+        XCTAssertEqual(rotateDragBox.height,visibleCanvas.height,accuracy:1.0)
+        b.canvas.mouseUp(with:mouse(b,.leftMouseUp,CGPoint(x:movedObj.center.x-60,y:movedObj.center.y+80)))
+        XCTAssertFalse(b.canvas.isManipulatingObject)
+        let afterRotateBox=try XCTUnwrap(b.crosshairOverlay.objectOutline.path?.boundingBoxOfPath)
+        XCTAssertLessThan(afterRotateBox.width,visibleCanvas.width*0.8)
+
+        b.cancelObject()
+        b.model.dirty=false
+    }
 }

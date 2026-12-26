@@ -37,6 +37,34 @@ final class CrosshairOverlay: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func layout() { super.layout(); update(); updateGuides() }
 
+    private static func clipSegment(_ a: CGPoint, _ b: CGPoint, to rect: CGRect) -> (CGPoint, CGPoint)? {
+        guard !rect.isNull, !rect.isEmpty else { return nil }
+        let dx=b.x-a.x, dy=b.y-a.y
+        var t0: CGFloat=0, t1: CGFloat=1
+        let checks: [(CGFloat,CGFloat)]=[
+            (-dx,a.x-rect.minX),
+            ( dx,rect.maxX-a.x),
+            (-dy,a.y-rect.minY),
+            ( dy,rect.maxY-a.y)
+        ]
+        for (p,q) in checks {
+            if abs(p) < 1e-9 {
+                if q < 0 { return nil }
+            } else {
+                let r=q/p
+                if p < 0 {
+                    if r > t1 { return nil }
+                    if r > t0 { t0=r }
+                } else {
+                    if r < t0 { return nil }
+                    if r < t1 { t1=r }
+                }
+            }
+        }
+        guard t0 <= t1 else { return nil }
+        return (CGPoint(x:a.x+t0*dx,y:a.y+t0*dy),CGPoint(x:a.x+t1*dx,y:a.y+t1*dy))
+    }
+
     func update() {
         guard let canvas, let clip=canvas.enclosingScrollView?.contentView else { return }
         let point=canvas.trackingCrosshair ? canvas.pointer:canvas.frozenPoint
@@ -85,7 +113,30 @@ final class CrosshairOverlay: NSView {
             let centerOv=convert(object.center,from:canvas)
             let wOv=object.frame.width*canvas.zoom, hOv=object.frame.height*canvas.zoom
             var transform=CGAffineTransform(translationX:centerOv.x,y:centerOv.y).rotated(by:object.rotation)
-            objectOutline.path=CGPath(rect:CGRect(x:-wOv/2,y:-hOv/2,width:wOv,height:hOv),transform:&transform)
+            let canvasArea=visible.intersection(convert(canvas.model.state.rect,from:canvas))
+            if canvas.isManipulatingObject, !canvasArea.isNull, !canvasArea.isEmpty {
+                let hw=wOv/2, hh=hOv/2
+                let span=hypot(bounds.width,bounds.height)+max(wOv,hOv)+64
+                let lines: [(full0: CGPoint, full1: CGPoint, box0: CGPoint, box1: CGPoint)]=[
+                    (CGPoint(x:-span,y:-hh),CGPoint(x:span,y:-hh),CGPoint(x:-hw,y:-hh),CGPoint(x:hw,y:-hh)),
+                    (CGPoint(x:-span,y:hh),CGPoint(x:span,y:hh),CGPoint(x:-hw,y:hh),CGPoint(x:hw,y:hh)),
+                    (CGPoint(x:-hw,y:-span),CGPoint(x:-hw,y:span),CGPoint(x:-hw,y:-hh),CGPoint(x:-hw,y:hh)),
+                    (CGPoint(x:hw,y:-span),CGPoint(x:hw,y:span),CGPoint(x:hw,y:-hh),CGPoint(x:hw,y:hh))
+                ]
+                let extended=CGMutablePath()
+                for line in lines {
+                    let f0=line.full0.applying(transform), f1=line.full1.applying(transform)
+                    if let clipped=Self.clipSegment(f0,f1,to:canvasArea) {
+                        extended.move(to:clipped.0); extended.addLine(to:clipped.1)
+                    } else {
+                        let b0=line.box0.applying(transform), b1=line.box1.applying(transform)
+                        extended.move(to:b0); extended.addLine(to:b1)
+                    }
+                }
+                objectOutline.path=extended
+            } else {
+                objectOutline.path=CGPath(rect:CGRect(x:-wOv/2,y:-hOv/2,width:wOv,height:hOv),transform:&transform)
+            }
             objectHandle.path=CGPath(rect:CGRect(x:wOv/2-3.5,y:hOv/2-3.5,width:7,height:7),transform:&transform)
 
             let triangles=CGMutablePath()

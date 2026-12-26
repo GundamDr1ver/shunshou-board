@@ -43,6 +43,9 @@ final class CanvasTextView: NSTextView {
 }
 
 class CanvasView: NSView, NSTextViewDelegate {
+    static let crosshairLineSnapPoints: CGFloat = 8
+    static let crosshairCenterSnapPoints: CGFloat = 14
+
     let model: BoardModel
     weak var controller: BoardWindow?
     override var isFlipped: Bool { true }
@@ -57,8 +60,10 @@ class CanvasView: NSView, NSTextViewDelegate {
     private enum Drag { case none, draw, move, resizeObject, rotateObject, select, expand, pixel }
     private var drag = Drag.none
     private var start = CGPoint.zero
+    private var rawStart = CGPoint.zero
     private var previous = CGPoint.zero
     private var rawPointer = CGPoint.zero
+    private var leftCrosshairCenter = true
     private(set) var snapping = false
     private var originalFrame = CGRect.zero
     private var originalObject: EditableObject?
@@ -71,6 +76,8 @@ class CanvasView: NSView, NSTextViewDelegate {
     private var panOrigin=CGPoint.zero
     private(set) var resizePreview: CGSize?
     var pixelEditing: Bool { zoom >= 8 }
+    var crosshairSnapActive: Bool { crosshair && !trackingCrosshair }
+    var isManipulatingObject: Bool { drag == .move || drag == .resizeObject || drag == .rotateObject }
     var showObjectOutline: Bool { drag != .draw || model.pending?.tool == .text }
 
     init(model: BoardModel) {
@@ -215,18 +222,68 @@ class CanvasView: NSView, NSTextViewDelegate {
             c.fill(CGRect(x:p.x-n/2,y:p.y-n/2,width:n,height:n))
         }
     }
-    private func aligned(_ point: CGPoint) -> CGPoint {
+    private func gridAligned(_ point: CGPoint) -> CGPoint {
         guard snapping else { return point }
         let step=CGFloat(controller?.snapStep ?? 10)
         return CGPoint(x:(point.x/step).rounded()*step,y:(point.y/step).rounded()*step)
     }
+    private func crosshairAligned(_ point: CGPoint, preferCenter: Bool = true, excludeX: CGFloat? = nil, excludeY: CGFloat? = nil) -> CGPoint {
+        guard crosshairSnapActive else { return gridAligned(point) }
+        let z=max(zoom,0.01)
+        let centerRadius=Self.crosshairCenterSnapPoints/z
+        let lineRadius=Self.crosshairLineSnapPoints/z
+        let fx=frozenPoint.x, fy=frozenPoint.y
+        if preferCenter, hypot(point.x-fx,point.y-fy) <= centerRadius {
+            return frozenPoint
+        }
+        let step=CGFloat(controller?.snapStep ?? 10)
+        let canSnapX = excludeX.map { abs($0-fx) > 0.001 } ?? true
+        let canSnapY = excludeY.map { abs($0-fy) > 0.001 } ?? true
+        let x: CGFloat
+        if canSnapX && abs(point.x-fx) <= lineRadius {
+            x=fx
+        } else if snapping {
+            x=(point.x/step).rounded()*step
+        } else {
+            x=point.x
+        }
+        let y: CGFloat
+        if canSnapY && abs(point.y-fy) <= lineRadius {
+            y=fy
+        } else if snapping {
+            y=(point.y/step).rounded()*step
+        } else {
+            y=point.y
+        }
+        return CGPoint(x:x,y:y)
+    }
+    private func departingCenterAligned(_ point: CGPoint) -> CGPoint {
+        guard crosshairSnapActive else { return gridAligned(point) }
+        let z=max(zoom,0.01)
+        let lineRadius=Self.crosshairLineSnapPoints/z
+        let fx=frozenPoint.x, fy=frozenPoint.y
+        let dx=abs(point.x-fx), dy=abs(point.y-fy)
+        if dx > lineRadius || dy > lineRadius {
+            return crosshairAligned(point,preferCenter:false)
+        }
+        let step=CGFloat(controller?.snapStep ?? 10)
+        if dy <= max(2/z,dx*0.65) && dx >= dy {
+            let x = snapping ? (point.x/step).rounded()*step : point.x
+            return CGPoint(x:x,y:fy)
+        }
+        if dx <= max(2/z,dy*0.65) && dy > dx {
+            let y = snapping ? (point.y/step).rounded()*step : point.y
+            return CGPoint(x:fx,y:y)
+        }
+        return gridAligned(point)
+    }
     private func position(_ event: NSEvent) -> CGPoint {
         rawPointer=convert(event.locationInWindow,from:nil)
         snapping=event.modifierFlags.contains(.shift)
-        return aligned(rawPointer)
+        return crosshairAligned(rawPointer,preferCenter:true)
     }
     func snapSpacingChanged() {
-        pointer=aligned(rawPointer); controller?.crosshairOverlay.update()
+        pointer=crosshairAligned(rawPointer,preferCenter:true); controller?.crosshairOverlay.update()
     }
     override func flagsChanged(with event: NSEvent) {
         snapping=event.modifierFlags.contains(.shift)
@@ -273,9 +330,10 @@ class CanvasView: NSView, NSTextViewDelegate {
         let wasEditingText=isEditingText
         if wasEditingText { endTextEditing() }
         window?.makeFirstResponder(self)
-        start=position(event); previous=start; pointer=start
+        start=position(event); rawStart=rawPointer; previous=start; pointer=start
+        leftCrosshairCenter = !crosshairSnapActive || start != frozenPoint
         controller?.crosshairOverlay.update()
-        let hit=convert(event.locationInWindow,from:nil)
+        let hit=rawPointer
         let s=model.state.size
         let editingPixels=pixelEditing && (controller?.tool == .brush || controller?.tool == .eraser)
 
@@ -292,10 +350,12 @@ class CanvasView: NSView, NSTextViewDelegate {
                 case .rightFlip:
                     drag = .none; applyMirrorFlip(.right); return
                 case .resize:
-                    drag = .resizeObject; start=hit; originalFrame=object.frame; originalObject=object; return
+                    drag = .resizeObject; start=hit; originalFrame=object.frame; originalObject=object
+                    controller?.crosshairOverlay.updateGuides(); return
                 case .rotate:
                     drag = .rotateObject; start=hit; originalObject=object; rotationCenter=object.center
-                    initialRotation=object.rotation; dragStartAngle=atan2(hit.y-rotationCenter.y,hit.x-rotationCenter.x); return
+                    initialRotation=object.rotation; dragStartAngle=atan2(hit.y-rotationCenter.y,hit.x-rotationCenter.x)
+                    controller?.crosshairOverlay.updateGuides(); return
                 case .body: break
                 }
             }
@@ -310,13 +370,15 @@ class CanvasView: NSView, NSTextViewDelegate {
             return
         }
 
-        guard model.state.rect.contains(hit), let controller else { return }
+        let insideCanvas = model.state.rect.contains(hit) || (model.pending == nil && crosshairSnapActive && model.state.rect.contains(start))
+        guard insideCanvas, let controller else { return }
         if let object=model.pending, !editingPixels {
             if !wasEditingText, hitTestPendingObject(object,at:hit) == .body {
                 if object.tool == .text, event.clickCount >= 2 {
                     drag = .none; beginTextEditing(); return
                 }
-                drag = .move; start=hit; originalFrame=object.frame; originalObject=object; return
+                drag = .move; start=hit; originalFrame=object.frame; originalObject=object
+                controller.crosshairOverlay.updateGuides(); return
             }
             do { try model.bake(); model.selection=nil } catch { controller.show(error) }
             drag = .none
@@ -346,33 +408,48 @@ class CanvasView: NSView, NSTextViewDelegate {
     }
     override func mouseDragged(with event: NSEvent) {
         guard controller?.busy != true else { return }
-        let p=position(event); pointer=p
+        rawPointer=convert(event.locationInWindow,from:nil)
+        snapping=event.modifierFlags.contains(.shift)
+        if crosshairSnapActive, !leftCrosshairCenter,
+           hypot(rawPointer.x-frozenPoint.x,rawPointer.y-frozenPoint.y) > Self.crosshairCenterSnapPoints/max(zoom,0.01) {
+            leftCrosshairCenter=true
+        }
+        let movedFromClick = hypot(rawPointer.x-rawStart.x,rawPointer.y-rawStart.y) >= 0.5/max(zoom,0.1)
+        var p=movedFromClick ? crosshairAligned(rawPointer,preferCenter:true) : start
         do {
             switch drag {
             case .draw:
                 guard var object=model.pending else { return }
                 let old=object.bounds
                 if object.tool == .brush || object.tool == .eraser {
+                    p = !movedFromClick ? start : (leftCrosshairCenter ? crosshairAligned(rawPointer,preferCenter:true) : departingCenterAligned(rawPointer))
                     let d=hypot(p.x-previous.x,p.y-previous.y)
-                    guard d >= 0.35/max(zoom,0.1) else { return }
+                    guard d >= 0.35/max(zoom,0.1) else { pointer=p; return }
                     object.points.append(p); object.frame=Geometry.bounds(object.points)
                     // Only the newest segment is invalidated while a stroke grows.
                     let segment=Geometry.bounds([previous,p]).insetBy(dx:-object.lineWidth*2,dy:-object.lineWidth*2)
                     model.pending=object; model.notify(segment)
+                } else if object.tool == .line || object.tool == .arrow {
+                    p = !movedFromClick ? start : (leftCrosshairCenter ? crosshairAligned(rawPointer,preferCenter:true) : departingCenterAligned(rawPointer))
+                    object.points=[start,p]; object.frame=Geometry.bounds([start,p]); model.pending=object; model.notify(old.union(object.bounds))
                 } else if object.tool == .text {
-                    guard hypot(p.x-start.x,p.y-start.y) >= 4 else { return }
+                    let canSnapCenter = abs(start.x-frozenPoint.x) > 0.001 && abs(start.y-frozenPoint.y) > 0.001
+                    p = !movedFromClick ? start : crosshairAligned(rawPointer,preferCenter:canSnapCenter,excludeX:start.x,excludeY:start.y)
+                    guard hypot(p.x-start.x,p.y-start.y) >= 4 else { pointer=p; return }
                     let minHeight=EditableObject.defaultTextSize(fontName:object.fontName,fontSize:object.fontSize).height
                     object.customWidth=true
                     object.points=[start,p]
                     object.frame=CGRect(x:min(start.x,p.x),y:min(start.y,p.y),width:max(40,abs(p.x-start.x)),height:max(minHeight,abs(p.y-start.y)))
                     model.pending=object; model.notify(old.union(object.bounds))
                 } else {
+                    let canSnapCenter = abs(start.x-frozenPoint.x) > 0.001 && abs(start.y-frozenPoint.y) > 0.001
+                    p = !movedFromClick ? start : crosshairAligned(rawPointer,preferCenter:canSnapCenter,excludeX:start.x,excludeY:start.y)
                     object.points=[start,p]; object.frame=Geometry.bounds([start,p]); model.pending=object; model.notify(old.union(object.bounds))
                 }
             case .move:
                 guard var object=model.pending else { return }
                 let old=object.bounds
-                let origin=aligned(CGPoint(x:originalFrame.minX+rawPointer.x-start.x,y:originalFrame.minY+rawPointer.y-start.y))
+                let origin=gridAligned(CGPoint(x:originalFrame.minX+rawPointer.x-start.x,y:originalFrame.minY+rawPointer.y-start.y))
                 object.move(by:CGPoint(x:origin.x-object.frame.minX,y:origin.y-object.frame.minY))
                 model.pending=object
                 let box=object.occupiedBounds, prevSize=model.state.size
@@ -386,13 +463,13 @@ class CanvasView: NSView, NSTextViewDelegate {
                 guard var object=model.pending else { return }
                 let old=object.bounds
                 if object.rotation == 0 {
-                    let end=aligned(CGPoint(x:originalFrame.maxX+rawPointer.x-start.x,y:originalFrame.maxY+rawPointer.y-start.y))
+                    let end=gridAligned(CGPoint(x:originalFrame.maxX+rawPointer.x-start.x,y:originalFrame.maxY+rawPointer.y-start.y))
                     object.resize(to:CGRect(x:originalFrame.minX,y:originalFrame.minY,width:max(1,end.x-originalFrame.minX),height:max(1,end.y-originalFrame.minY)))
                 } else {
                     let orig=originalObject ?? object
                     let anchor=orig.localToCanvas(CGPoint(x:-orig.frame.width/2,y:-orig.frame.height/2))
                     let oldCorner=orig.localToCanvas(CGPoint(x:orig.frame.width/2,y:orig.frame.height/2))
-                    let end=aligned(CGPoint(x:oldCorner.x+rawPointer.x-start.x,y:oldCorner.y+rawPointer.y-start.y))
+                    let end=gridAligned(CGPoint(x:oldCorner.x+rawPointer.x-start.x,y:oldCorner.y+rawPointer.y-start.y))
                     let vx=end.x-anchor.x, vy=end.y-anchor.y, cs=cos(orig.rotation), sn=sin(orig.rotation)
                     let newW=max(1,vx*cs+vy*sn), newH=max(1,-vx*sn+vy*cs)
                     let cx=anchor.x+(newW/2)*cs-(newH/2)*sn, cy=anchor.y+(newW/2)*sn+(newH/2)*cs
@@ -425,22 +502,25 @@ class CanvasView: NSView, NSTextViewDelegate {
                     model.notify(old.union(object.bounds))
                 }
             case .select:
+                let canSnapCenter = abs(start.x-frozenPoint.x) > 0.001 && abs(start.y-frozenPoint.y) > 0.001
+                p = !movedFromClick ? start : crosshairAligned(rawPointer,preferCenter:canSnapCenter,excludeX:start.x,excludeY:start.y)
                 model.selection=Geometry.bounds([start,p]).intersection(model.state.rect).integral; controller?.crosshairOverlay.updateGuides()
             case .expand:
-                let target=aligned(CGPoint(x:initialCanvas.width+rawPointer.x-start.x,y:initialCanvas.height+rawPointer.y-start.y))
+                let target=gridAligned(CGPoint(x:initialCanvas.width+rawPointer.x-start.x,y:initialCanvas.height+rawPointer.y-start.y))
                 let minSize=model.minimumCanvasSizeForPending()
                 let w=originalFrame.width > 0 ? max(minSize.width,target.x):initialCanvas.width
                 let h=originalFrame.height > 0 ? max(minSize.height,target.y):initialCanvas.height
                 resizePreview=CGSize(width:ceil(w),height:ceil(h)); controller?.crosshairOverlay.updateGuides()
                 controller?.status.stringValue="画布 \(Int(ceil(w))) × \(Int(ceil(h))) · 松开确认，缩小会裁切所有层"
             case .pixel:
+                p = !movedFromClick ? start : (leftCrosshairCenter ? crosshairAligned(rawPointer,preferCenter:true) : departingCenterAligned(rawPointer))
                 // Interpolate mouse samples so a fast drag cannot leave gaps in a pixel stroke.
                 let count=max(1,Int(max(abs(p.x-previous.x),abs(p.y-previous.y))))
                 for i in 1...count { let t=CGFloat(i)/CGFloat(count); try model.pixel(at:CGPoint(x:previous.x+(p.x-previous.x)*t,y:previous.y+(p.y-previous.y)*t),color:controller?.color ?? .black,continuing:true,erase:controller?.tool == .eraser) }
             case .none: break
             }
         } catch { controller?.show(error); drag = .none }
-        previous=p; controller?.crosshairOverlay.update()
+        pointer=p; previous=p; controller?.crosshairOverlay.update()
         if drag != .expand { controller?.updateStatus(); autoscroll(with:event) }
     }
     override func mouseUp(with event: NSEvent) {
@@ -476,9 +556,9 @@ class CanvasView: NSView, NSTextViewDelegate {
         case 36,76: do { try model.bake() } catch { controller?.show(error) }
         case 53:
             if drag == .expand { drag = .none; resizePreview=nil; controller?.crosshairOverlay.updateGuides() }
-            else { model.cancel() }
+            else { drag = .none; originalObject=nil; model.cancel() }
         case 51,117:
-            if model.pending != nil { model.cancel() }
+            if model.pending != nil { drag = .none; originalObject=nil; model.cancel() }
             else { do { _=try model.cut(currentOnly:event.modifierFlags.contains(.shift)) } catch { controller?.show(error) } }
         case 123,124,125,126:
             guard var object=model.pending else { return }
